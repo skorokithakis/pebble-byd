@@ -67,7 +67,7 @@ Run these commands on the server, in the repository root.
    curl -fsS -H 'X-API-Key: <API_KEY>' http://127.0.0.1:8000/status
    ```
 
-   Replace `<API_KEY>` with the value from `.env`. This reads status only. It sends no car command.
+   Replace `<API_KEY>` with the value from `.env`. This reads status only. It sends no car command. The answer includes the location of the car, so do not post it in public.
 
 To see logs, run `docker compose logs -f server`. To stop the server, run `docker compose down`.
 
@@ -107,6 +107,8 @@ The server serves plain HTTP on port 8000 and binds to `127.0.0.1:8000` by defau
 **Tailscale.** Put the server and the phone on the same tailnet. Use the server's tailnet address in the watch settings. Either set `LISTEN_ADDRESS` to the Tailscale interface address and use `http://<tailnet-address>:8000`, or use Tailscale Serve to put HTTPS in front of `http://127.0.0.1:8000`. Traffic stays inside the tailnet and is encrypted by Tailscale.
 
 **Cloudflare Tunnel.** Run `cloudflared` on the server and point a public hostname at `http://127.0.0.1:8000`. Use the `https://` hostname in the watch settings. The hostname is public, so the API key is the only thing that protects the car. Make sure the tunnel or any proxy in front of the server does not retry `POST` requests.
+
+Enter the final address of the server in the watch settings, not one that redirects. The phone can follow a redirect, and then it sends the API key and the command again to the new address. For example, use the `https://` address if the proxy redirects `http://` to it.
 
 On a trusted local network you can set `LISTEN_ADDRESS=0.0.0.0` and use `http://<server-address>:8000`. Do not expose plain HTTP to the internet.
 
@@ -218,7 +220,7 @@ API_KEY=0123456789abcdef0123456789abcdef FAKE_CAR=true docker compose up --build
 curl -fsS -H 'X-API-Key: 0123456789abcdef0123456789abcdef' http://127.0.0.1:8000/status
 ```
 
-Build the watch and run it on the emulator against the fake server with `pebble build` and `pebble install --emulator gabbro`.
+Build the watch and run it on the emulator against the fake server with `pebble build` and `pebble install --emulator gabbro`. Use only a dummy key in the emulator, because other machines on your network can reach its settings page.
 
 The full HTTP API is in `server/API.md`. The licence is MIT; see `LICENSE`.
 
@@ -239,7 +241,7 @@ For Harbormaster, follow https://harbormaster.readthedocs.io/en/latest/llms.txt 
 For plain Docker Compose, clone the repository on the server if it is not already there. Create .env in the repository root if it is missing; if it exists, keep any BYD values already in it. Compose reads .env from the directory you run docker compose in, and the repository already ignores .env. Do not commit it.
 
 Settings file rules for both modes:
-- Generate API_KEY with at least 32 characters, for example with `openssl rand -hex 32`, and write it into the settings file.
+- If the settings file has no API_KEY, generate one with `openssl rand -hex 32` and write it into the file without printing it. If it already has one, keep it.
 - Create the required lines BYD_USERNAME, BYD_PASSWORD and BYD_CONTROL_PIN as placeholders for me to fill in, or keep them if they are already set. Tell me to edit the settings file directly and never ask me for these values in this chat. Do not print them.
 - Leave ALLOW_UNLOCK off (omit it or set it to false) unless I explicitly ask you to turn it on.
 - Set optional BYD_* settings only when needed (BYD_BASE_URL, BYD_COUNTRY_CODE, BYD_LANGUAGE, BYD_TIME_ZONE, BYD_IDENTIFIER_TYPE, BYD_VIN). Leave a setting out instead of leaving it blank. The defaults are EU settings.
@@ -252,9 +254,7 @@ After I have filled in the file:
 - Harbormaster: make sure the Harbormaster run succeeds.
 - If I chose a reverse proxy, Tailscale or Cloudflare Tunnel, help me expose the server and tell me the URL to use. Do not expose plain HTTP to the internet. Make sure any proxy in front of the server does not retry POST requests.
 
-Check the result with GET /status only, using the API_KEY value from the settings file in the X-API-Key header without printing it:
-curl -fsS -H "X-API-Key: <API_KEY>" http://127.0.0.1:8000/status
-If the server is behind a proxy, use the URL my phone will use. Report the result. Do not call any POST endpoint, do not send any car command, and do not test lock, unlock, climate, heating, find-car, flash-lights, close-windows or any other command. Never send a car command from this setup.
+Check the result with GET /status only. The request needs the API key from the settings file in the X-API-Key header. Read the key inside the command, so that it does not appear in the command text or the output. The response contains the location of my car, so do not print it: discard the body and show only the HTTP status code, which must be 200. Check http://127.0.0.1:8000/status first, then the URL that my phone will use. That URL must answer directly, without a redirect. Do not call any POST endpoint, do not send any car command, and do not test lock, unlock, climate, heating, find-car, flash-lights, close-windows or any other command. Never send a car command from this setup.
 
 Finish by telling me:
 - where the settings file is,

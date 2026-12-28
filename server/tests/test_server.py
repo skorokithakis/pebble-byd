@@ -31,6 +31,7 @@ from app import (
 API_KEY = "a" * 32
 VALID_HEADERS = {"X-API-Key": API_KEY}
 VIN = "TESTVIN0000000001"
+OTHER_VIN = "TESTVIN0000000002"
 PASSWORD = "secret"
 CONTROL_PIN = "123456"
 SIGN_TOKEN = "sign-token-1234567890"
@@ -71,6 +72,7 @@ async def _unlock_client() -> AsyncIterator[TestClient[web.Request, web.Applicat
 class StubByd:
     def __init__(self) -> None:
         self.trigger_mode = "success"
+        self.vehicles = [VIN]
         self.login_redirect_url: str | None = None
         self.slow_body_delay = 1.05
         self.trigger_started = asyncio.Event()
@@ -142,7 +144,7 @@ class StubByd:
             }
             return self._wrap(self._enc(token))
         if request.path == "/app/account/getAllListByUserId":
-            return self._wrap(self._enc([{"vin": VIN, "energyType": 0}]))
+            return self._wrap(self._enc([{"vin": vin, "energyType": 0} for vin in self.vehicles]))
         if request.path == "/vehicle/vehicleswitch/verifyControlPassword":
             return self._wrap(self._enc({"ok": True}))
         if request.path == "/vehicle/vehicleswitch/getLatestConfig":
@@ -150,19 +152,14 @@ class StubByd:
                 code = self.latest_config_codes.pop(0)
                 if code != "0":
                     return self._wrap({"code": code, "message": "error"})
-            return self._wrap(
-                self._enc(
-                    {
-                        VIN: {
-                            "cfFixedList": [
-                                {"functionNo": "1005"},
-                                {"functionNo": "1006"},
-                                {"functionNo": "1001"},
-                            ]
-                        }
-                    }
-                )
-            )
+            vehicle_config = {
+                "cfFixedList": [
+                    {"functionNo": "1005"},
+                    {"functionNo": "1006"},
+                    {"functionNo": "1001"},
+                ]
+            }
+            return self._wrap(self._enc({vin: vehicle_config for vin in self.vehicles}))
         if request.path == "/control/getStatusNow":
             if self.hvac_code != "0":
                 return self._wrap({"code": self.hvac_code, "message": "error"})
@@ -485,6 +482,36 @@ async def test_session_expiry_during_poll_relogs_next_request(monkeypatch: pytes
         assert stub.paths.count("/app/account/login") == 2
 
 
+async def test_selected_vin_survives_reversed_vehicle_order() -> None:
+    async with _real_app() as (test_client, stub, _car):
+        stub.vehicles = [VIN, OTHER_VIN]
+        stub.trigger_mode = "lost"
+        first = await test_client.post("/lock", headers=VALID_HEADERS)
+        assert first.status == 504
+        assert stub.trigger_inners[-1]["vin"] == VIN
+        stub.vehicles = [OTHER_VIN, VIN]
+        stub.trigger_mode = "success"
+        second = await test_client.post("/lock", headers=VALID_HEADERS)
+        assert second.status == 200
+        assert stub.trigger_inners[-1]["vin"] == VIN
+        assert stub.paths.count("/app/account/login") == 2
+
+
+async def test_selected_vin_missing_from_account_does_not_select_another() -> None:
+    async with _real_app() as (test_client, stub, _car):
+        stub.vehicles = [VIN, OTHER_VIN]
+        assert (await test_client.post("/lock", headers=VALID_HEADERS)).status == 200
+        stub.trigger_mode = "lost"
+        assert (await test_client.post("/lock", headers=VALID_HEADERS)).status == 504
+        triggers = stub.trigger_count
+        stub.vehicles = [OTHER_VIN]
+        stub.trigger_mode = "success"
+        response = await test_client.post("/lock", headers=VALID_HEADERS)
+        assert response.status == 502
+        assert await response.json() == {"code": "byd_error", "message": "Car not in account"}
+        assert stub.trigger_count == triggers
+
+
 async def test_timeout_after_trigger_discards_client(monkeypatch: pytest.MonkeyPatch) -> None:
     async with _real_app() as (test_client, stub, _car):
         assert (await test_client.post("/lock", headers=VALID_HEADERS)).status == 200
@@ -579,6 +606,21 @@ async def test_command_timing_out_while_waiting_for_status_is_not_sent(
         assert stub.trigger_count == 0
         stub.realtime_release.set()
         assert (await asyncio.wait_for(status_task, timeout=1)).status == 200
+
+
+def test_status_non_finite_and_out_of_range_values_become_null() -> None:
+    status = status_from_realtime(
+        VehicleRealtimeData.model_validate({"elecPercent": "Infinity", "enduranceMileage": "Infinity"}),
+        GpsInfo.model_validate({"latitude": "Infinity", "longitude": 10}),
+    )
+    assert status.battery_percent is None
+    assert status.range_km is None
+    assert status.latitude is None
+    assert status.longitude is None
+    bad_coords = status_from_realtime(None, GpsInfo.model_validate({"latitude": 95, "longitude": 10}))
+    assert bad_coords.latitude is None
+    assert bad_coords.longitude is None
+    json.dumps(status.as_json(), allow_nan=False)
 
 
 def test_status_mapping() -> None:

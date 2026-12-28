@@ -7,6 +7,7 @@ import contextlib
 import hmac
 import json
 import logging
+import math
 import os
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -193,18 +194,24 @@ def _locked_state(realtime: VehicleRealtimeData) -> bool | None:
 
 def _battery_percent(realtime: VehicleRealtimeData) -> float | None:
     value = realtime.elec_percent if realtime.elec_percent is not None else realtime.power_battery
-    if value is None or not 0 <= value <= 100:
+    if value is None or not math.isfinite(value) or not 0 <= value <= 100:
         return None
     return value
 
 
 def _range_km(realtime: VehicleRealtimeData) -> float | None:
     value = realtime.endurance_mileage
-    if value is not None and value >= 0:
+    if value is not None and math.isfinite(value) and value >= 0:
         return value
     value = realtime.endurance_mileage_v2
     unit = realtime.endurance_mileage_v2_unit
-    if value is not None and value >= 0 and unit is not None and unit.strip().lower() in KM_UNITS:
+    if (
+        value is not None
+        and math.isfinite(value)
+        and value >= 0
+        and unit is not None
+        and unit.strip().lower() in KM_UNITS
+    ):
         return value
     return None
 
@@ -230,6 +237,10 @@ def _valid_coordinates(gps: GpsInfo | None) -> tuple[float | None, float | None]
         return None, None
     latitude, longitude = gps.latitude, gps.longitude
     if latitude is None or longitude is None:
+        return None, None
+    if not (math.isfinite(latitude) and math.isfinite(longitude)):
+        return None, None
+    if not (-90 <= latitude <= 90 and -180 <= longitude <= 180):
         return None, None
     if abs(latitude) < GPS_NULL_ISLAND_THRESHOLD and abs(longitude) < GPS_NULL_ISLAND_THRESHOLD:
         return None, None
@@ -422,10 +433,14 @@ class PybydCar(CarBackend):
         try:
             await client.async_start()
             vehicles = await client.get_vehicles()
-            if self._configured_vin is not None:
+            if self._vin is not None:
+                if not any(item.vin == self._vin for item in vehicles):
+                    raise ApiError(502, "byd_error", "Car not in account")
+                vin = self._vin
+            elif self._configured_vin is not None:
                 vehicle = next((item for item in vehicles if item.vin == self._configured_vin), None)
                 if vehicle is None:
-                    raise BydError("BYD_VIN is not in the account")
+                    raise ApiError(502, "byd_error", "Car not in account")
                 vin = vehicle.vin
             else:
                 if not vehicles:
@@ -448,7 +463,6 @@ class PybydCar(CarBackend):
         session = self._session
         self._client = None
         self._session = None
-        self._vin = None
         self._capabilities_failed = False
         if client is not None:
             try:

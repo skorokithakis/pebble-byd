@@ -49,13 +49,14 @@ on the watch.
 | 502 | `auth_failed` | `BYD login failed` | BYD rejected the account credentials. |
 | 502 | `byd_unreachable` | `BYD unreachable` | The BYD service could not be reached. |
 | 502 | `byd_error` | `BYD error` | Another BYD API error. |
+| 502 | `byd_error` | `Car not in account` | The selected car is no longer in the BYD account. |
 | 500 | `internal_error` | `Server error` | Unexpected server error. |
 | other | `http_error` | `Request error` | Another HTTP error. |
 
 ## `GET /status`
 
-Returns the car's current state. Values that are unknown, negative or unrecognised are
-`null`. `locked` is `false` if any of the five door lock values is unlocked, `true` only if
+Returns the car's current state. Values that are unknown, negative, non-finite or
+unrecognised, and coordinates outside their valid ranges, are `null`. `locked` is `false` if any of the five door lock values is unlocked, `true` only if
 all four main doors are locked, and `null` otherwise. A sliding door lock is ignored unless
 it reports unlocked. `updated_at` is the car's own telemetry timestamp in Unix seconds.
 
