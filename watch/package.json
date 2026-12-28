@@ -38,7 +38,11 @@
       "BatteryHeat",
       "Latitude",
       "Longitude",
-      "Age"
+      "Age",
+      "Command",
+      "RequestId",
+      "Result",
+      "ResultText"
     ],
     "resources": {
       "media": []

@@ -2,6 +2,8 @@ var STORAGE_URL = 'server_url';
 var STORAGE_KEY = 'api_key';
 
 var REQUEST_TIMEOUT_MS = 50000;
+var COMMAND_TIMEOUT_MS = 50000;
+var MAX_MESSAGE_BYTES = 40;
 
 var STATE_OK = 0;
 var STATE_NOT_CONFIGURED = 1;
@@ -16,7 +18,16 @@ var ERROR_WRONG_KEY = 1;
 var ERROR_UNREACHABLE = 2;
 var ERROR_SERVER = 3;
 
+var RESULT_SUCCESS = 0;
+var RESULT_FAILURE = 1;
+var RESULT_UNKNOWN = 2;
+var RESULT_NOT_SENT = 3;
+
 var requestInFlight = false;
+var abortActiveStatusRequest = null;
+var watchReady = false;
+var commandInFlight = false;
+var lastCommandRequestId = null;
 
 function normalizeServerUrl(url) {
   return String(url).replace(/\/+$/, '');
@@ -24,6 +35,34 @@ function normalizeServerUrl(url) {
 
 function trim(value) {
   return String(value).replace(/^\s+|\s+$/g, '');
+}
+
+function limitTextBytes(value, maxBytes) {
+  var text = String(value || '');
+  var result = '';
+  var used = 0;
+  for (var i = 0; i < text.length; i++) {
+    var code = text.charCodeAt(i);
+    var units = 1;
+    var size;
+    if (code < 0x80) {
+      size = 1;
+    } else if (code < 0x800) {
+      size = 2;
+    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+      size = 4;
+      units = 2;
+    } else {
+      size = 3;
+    }
+    if (used + size > maxBytes) {
+      break;
+    }
+    result += text.substr(i, units);
+    i += units - 1;
+    used += size;
+  }
+  return result;
 }
 
 function makeFlags(state, errorKind, unlockAllowed, hasLocation) {
@@ -47,7 +86,17 @@ function sendNotConfigured() {
 function sendError(kind, text) {
   var message = {};
   message.Flags = makeFlags(STATE_ERROR, kind, false, false);
-  message.ErrorText = text || '';
+  message.ErrorText = limitTextBytes(text, MAX_MESSAGE_BYTES);
+  sendAppMessage(message);
+}
+
+function sendResult(requestId, kind, text) {
+  var message = {};
+  message.RequestId = requestId;
+  message.Result = kind;
+  if (text) {
+    message.ResultText = limitTextBytes(text, MAX_MESSAGE_BYTES);
+  }
   sendAppMessage(message);
 }
 
@@ -114,6 +163,14 @@ function errorMessageFromResponse(text, fallback) {
   return fallback;
 }
 
+function abortStatusRequest() {
+  if (abortActiveStatusRequest !== null) {
+    var abort = abortActiveStatusRequest;
+    abortActiveStatusRequest = null;
+    abort();
+  }
+}
+
 function requestStatus() {
   if (requestInFlight) {
     return;
@@ -140,8 +197,18 @@ function requestStatus() {
       timer = null;
     }
     requestInFlight = false;
+    if (abortActiveStatusRequest === cancel) {
+      abortActiveStatusRequest = null;
+    }
     callback();
   }
+
+  function cancel() {
+    finish(function () {
+      request.abort();
+    });
+  }
+  abortActiveStatusRequest = cancel;
 
   timer = setTimeout(function () {
     finish(function () {
@@ -192,6 +259,181 @@ function requestStatus() {
   };
 
   request.send();
+}
+
+function commandSpec(commandId) {
+  switch (commandId) {
+    case 1:
+      return {path: '/lock'};
+    case 2:
+      return {path: '/unlock'};
+    case 3:
+      return {path: '/climate/start'};
+    case 4:
+      return {path: '/climate/stop'};
+    case 5:
+      return {path: '/seat-heating', body: '{"on":true}'};
+    case 6:
+      return {path: '/seat-heating', body: '{"on":false}'};
+    case 7:
+      return {path: '/steering-wheel-heating', body: '{"on":true}'};
+    case 8:
+      return {path: '/steering-wheel-heating', body: '{"on":false}'};
+    case 9:
+      return {path: '/battery-heating/on'};
+    case 10:
+      return {path: '/battery-heating/off'};
+    case 11:
+      return {path: '/find-car'};
+    case 12:
+      return {path: '/flash-lights'};
+    case 13:
+      return {path: '/close-windows'};
+  }
+  return null;
+}
+
+function isFailureCode(code) {
+  switch (code) {
+    case 'invalid_api_key':
+    case 'unlock_disabled':
+    case 'invalid_request':
+    case 'not_supported':
+    case 'not_found':
+    case 'method_not_allowed':
+    case 'payload_too_large':
+    case 'busy':
+    case 'car_unavailable':
+    case 'capability_unavailable':
+    case 'command_rejected':
+    case 'command_failed':
+    case 'control_pin_missing':
+    case 'control_pin_rejected':
+    case 'auth_failed':
+    case 'byd_unreachable':
+    case 'byd_error':
+      return true;
+    default:
+      return false;
+  }
+}
+
+function handleCommandResponse(requestId, status, text) {
+  if (status >= 200 && status < 300) {
+    var response;
+    try {
+      response = JSON.parse(text);
+    } catch (err) {
+      sendResult(requestId, RESULT_UNKNOWN, '');
+      return;
+    }
+    if (response && response.ok === true) {
+      sendResult(requestId, RESULT_SUCCESS, '');
+    } else {
+      sendResult(requestId, RESULT_UNKNOWN, '');
+    }
+    return;
+  }
+
+  var error;
+  try {
+    error = JSON.parse(text);
+  } catch (err) {
+    // A proxy or broken server response does not prove the command failed.
+    sendResult(requestId, RESULT_UNKNOWN, '');
+    return;
+  }
+  if (!error || typeof error !== 'object') {
+    sendResult(requestId, RESULT_UNKNOWN, '');
+    return;
+  }
+  var code = typeof error.code === 'string' ? error.code : '';
+  var message = typeof error.message === 'string' ? error.message : '';
+  if (code === 'result_unknown') {
+    sendResult(requestId, RESULT_UNKNOWN, '');
+  } else if (code === 'command_not_sent') {
+    sendResult(requestId, RESULT_NOT_SENT, message || 'Command not sent');
+  } else if (isFailureCode(code)) {
+    sendResult(requestId, RESULT_FAILURE, message || 'Request failed');
+  } else {
+    sendResult(requestId, RESULT_UNKNOWN, '');
+  }
+}
+
+function handleCommand(commandId, requestId) {
+  if (requestId === lastCommandRequestId) {
+    return;
+  }
+  if (commandInFlight) {
+    sendResult(requestId, RESULT_NOT_SENT, 'Command in progress');
+    return;
+  }
+  lastCommandRequestId = requestId;
+  var serverUrl = normalizeServerUrl(localStorage.getItem(STORAGE_URL) || '');
+  var apiKey = localStorage.getItem(STORAGE_KEY) || '';
+  if (!serverUrl || !apiKey) {
+    sendResult(requestId, RESULT_NOT_SENT, 'Not configured');
+    return;
+  }
+  var spec = commandSpec(commandId);
+  if (!spec) {
+    sendResult(requestId, RESULT_FAILURE, 'Command not supported');
+    return;
+  }
+
+  commandInFlight = true;
+  var finished = false;
+  var timer = null;
+  var request = new XMLHttpRequest();
+
+  function finish(callback) {
+    if (finished) {
+      return;
+    }
+    finished = true;
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    commandInFlight = false;
+    callback();
+  }
+
+  timer = setTimeout(function () {
+    finish(function () {
+      request.abort();
+      sendResult(requestId, RESULT_UNKNOWN, '');
+    });
+  }, COMMAND_TIMEOUT_MS);
+
+  request.open('POST', serverUrl + spec.path, true);
+  request.setRequestHeader('X-API-Key', apiKey);
+  if (spec.body) {
+    request.setRequestHeader('Content-Type', 'application/json');
+  }
+  request.timeout = COMMAND_TIMEOUT_MS;
+
+  request.onload = function () {
+    finish(function () {
+      handleCommandResponse(requestId, request.status, request.responseText);
+    });
+  };
+  request.onerror = function () {
+    finish(function () {
+      sendResult(requestId, RESULT_UNKNOWN, '');
+    });
+  };
+  request.ontimeout = function () {
+    finish(function () {
+      sendResult(requestId, RESULT_UNKNOWN, '');
+    });
+  };
+
+  if (spec.body) {
+    request.send(spec.body);
+  } else {
+    request.send();
+  }
 }
 
 function escapeHtml(value) {
@@ -299,12 +541,18 @@ function parseConfigResponse(response) {
 }
 
 Pebble.addEventListener('ready', function () {
+  watchReady = true;
   sendAppMessage({JsReady: 1});
 });
 
 Pebble.addEventListener('appmessage', function (event) {
   var payload = event.payload;
-  if (payload && payload.Request !== undefined) {
+  if (!payload) {
+    return;
+  }
+  if (payload.Command !== undefined) {
+    handleCommand(payload.Command, payload.RequestId || 0);
+  } else if (payload.Request !== undefined) {
     requestStatus();
   }
 });
@@ -334,4 +582,8 @@ Pebble.addEventListener('webviewclosed', function (event) {
   }
   localStorage.setItem(STORAGE_URL, serverUrl);
   localStorage.setItem(STORAGE_KEY, apiKey);
+  if (watchReady) {
+    abortStatusRequest();
+    requestStatus();
+  }
 });
