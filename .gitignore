@@ -1,0 +1,11 @@
+.tickets/
+# Holds the owner's BYD credentials.
+.env
+__pycache__/
+.venv/
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+node_modules/
+watch/build/
+.lock-waf*
