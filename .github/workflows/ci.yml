@@ -1,0 +1,63 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install uv
+        run: pip install uv==0.13.6
+      - name: Install dependencies
+        working-directory: server
+        run: uv sync --frozen
+      - name: Ruff check
+        working-directory: server
+        run: uv run --frozen ruff check .
+      - name: Ruff format
+        working-directory: server
+        run: uv run --frozen ruff format --check .
+      - name: Mypy
+        working-directory: server
+        run: uv run --frozen mypy app.py tests
+      - name: Pytest
+        working-directory: server
+        run: uv run --frozen pytest -q
+
+  docker:
+    runs-on: ubuntu-latest
+    env:
+      API_KEY: 0123456789abcdef0123456789abcdef
+      FAKE_CAR: "true"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and start
+        run: docker compose up --build --detach
+      - name: Wait for /status
+        run: |
+          for attempt in $(seq 1 60); do
+            if curl -fsS -H "X-API-Key: $API_KEY" http://127.0.0.1:8000/status > /tmp/status.json; then
+              cat /tmp/status.json
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "Server did not answer /status"
+          exit 1
+      - name: Wrong API key returns 401
+        run: |
+          code=$(curl -sS -o /tmp/wrong-key.json -w '%{http_code}' -H 'X-API-Key: wrong' http://127.0.0.1:8000/status)
+          cat /tmp/wrong-key.json
+          test "$code" = "401"
+      - name: Container logs on failure
+        if: failure()
+        run: docker compose logs
+      - name: Stop containers
+        if: always()
+        run: docker compose down
