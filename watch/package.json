@@ -1,0 +1,47 @@
+{
+  "name": "watch-for-byd",
+  "author": "Stavros Korokithakis",
+  "version": "1.0.0",
+  "keywords": ["pebble-app"],
+  "private": true,
+  "dependencies": {},
+  "pebble": {
+    "displayName": "Watch for BYD",
+    "uuid": "f6a08750-b612-429b-b8a1-79d2c7e95b1d",
+    "sdkVersion": "3",
+    "enableMultiJS": true,
+    "targetPlatforms": [
+      "aplite",
+      "basalt",
+      "chalk",
+      "diorite",
+      "emery",
+      "flint",
+      "gabbro"
+    ],
+    "watchapp": {
+      "watchface": false
+    },
+    "capabilities": ["configurable"],
+    "usesPermissions": ["Internet", "LocalNetwork"],
+    "messageKeys": [
+      "Request",
+      "JsReady",
+      "Flags",
+      "ErrorText",
+      "Battery",
+      "Range",
+      "Locked",
+      "Climate",
+      "SeatHeat",
+      "WheelHeat",
+      "BatteryHeat",
+      "Latitude",
+      "Longitude",
+      "Age"
+    ],
+    "resources": {
+      "media": []
+    }
+  }
+}
