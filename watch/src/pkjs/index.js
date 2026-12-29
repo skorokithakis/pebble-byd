@@ -26,6 +26,7 @@ var RESULT_NOT_SENT = 3;
 var requestInFlight = false;
 var abortActiveStatusRequest = null;
 var watchReady = false;
+var statusCurrent = false;
 var commandInFlight = false;
 var lastCommandRequestId = null;
 
@@ -133,6 +134,7 @@ function ageSeconds(updatedAt) {
 }
 
 function sendStatus(data) {
+  statusCurrent = true;
   var hasLocation = typeof data.latitude === 'number' && isFinite(data.latitude) &&
     typeof data.longitude === 'number' && isFinite(data.longitude);
 
@@ -319,7 +321,7 @@ function isFailureCode(code) {
 }
 
 function handleCommandResponse(requestId, status, text) {
-  if (status >= 200 && status < 300) {
+  if (status === 200) {
     var response;
     try {
       response = JSON.parse(text);
@@ -332,6 +334,10 @@ function handleCommandResponse(requestId, status, text) {
     } else {
       sendResult(requestId, RESULT_UNKNOWN, '');
     }
+    return;
+  }
+  if (status >= 200 && status < 300) {
+    sendResult(requestId, RESULT_UNKNOWN, '');
     return;
   }
 
@@ -369,6 +375,10 @@ function handleCommand(commandId, requestId) {
     return;
   }
   lastCommandRequestId = requestId;
+  if (!statusCurrent) {
+    sendResult(requestId, RESULT_NOT_SENT, 'Status not loaded');
+    return;
+  }
   var serverUrl = normalizeServerUrl(localStorage.getItem(STORAGE_URL) || '');
   var apiKey = localStorage.getItem(STORAGE_KEY) || '';
   if (!serverUrl || !apiKey) {
@@ -455,6 +465,7 @@ var CONFIG_CSS = [
   'label { display: block; margin: 0 0 6px; font-size: 14px; font-weight: 600; }',
   'input { display: block; width: 100%; box-sizing: border-box; margin: 0 0 16px; padding: 12px; border: 1px solid #9ca3af; border-radius: 6px; background: #ffffff; color: #111827; font: inherit; }',
   'input:focus { outline: 2px solid #0b63d6; outline-offset: 1px; border-color: #0b63d6; }',
+  '.hint { margin: -10px 0 16px; color: #4b5563; font-size: 14px; }',
   '#error { margin: 0 0 16px; color: #b91c1c; font-size: 14px; }',
   'button { display: block; width: 100%; padding: 12px 16px; border: 0; border-radius: 6px; background: #111827; color: #ffffff; font: inherit; font-weight: 600; cursor: pointer; }',
   'button:active { background: #374151; }'
@@ -484,12 +495,19 @@ var CONFIG_SCRIPT = [
   '    var url = document.getElementById("server_url").value.replace(/^\\s+|\\s+$/g, "");',
   '    var key = document.getElementById("api_key").value.replace(/^\\s+|\\s+$/g, "");',
   '    url = url.replace(/\\/+$/, "");',
-  '    if (!url || !key) {',
-  '      showError("Enter a server URL and API key.");',
+  '    if (!url) {',
+  '      showError("Enter a server URL.");',
   '      return;',
   '    }',
   '    if (!/^https?:\\/\\//i.test(url)) {',
   '      showError("Server URL must start with http:// or https://.");',
+  '      return;',
+  '    }',
+  '    var originalUrl = document.getElementById("server_url").defaultValue.replace(/\\/+$/, "");',
+  '    var hasKey = form.getAttribute("data-key-saved") === "1";',
+  '    var urlChanged = url !== originalUrl;',
+  '    if (!key && (!hasKey || urlChanged)) {',
+  '      showError(urlChanged ? "Enter the API key for the new server." : "Enter an API key.");',
   '      return;',
   '    }',
   '    error.hidden = true;',
@@ -500,7 +518,10 @@ var CONFIG_SCRIPT = [
   '})();'
 ].join('\n');
 
-function buildConfigPage(serverUrl, apiKey) {
+function buildConfigPage(serverUrl, hasKey) {
+  var hint = hasKey
+    ? 'A key is saved. Leave this field empty to keep it. If you change the server URL, enter the key again.'
+    : 'No key is saved. Enter the API key.';
   return [
     '<!DOCTYPE html>',
     '<html>',
@@ -513,11 +534,12 @@ function buildConfigPage(serverUrl, apiKey) {
     '<body>',
     '<main>',
     '<h1>Watch for BYD</h1>',
-    '<form id="config-form" novalidate>',
+    '<form id="config-form" data-key-saved="' + (hasKey ? '1' : '0') + '" novalidate>',
     '<label for="server_url">Server URL</label>',
     '<input id="server_url" type="url" inputmode="url" autocomplete="url" autocapitalize="off" spellcheck="false" placeholder="https://byd.example.com" value="' + escapeHtml(serverUrl) + '">',
     '<label for="api_key">API key</label>',
-    '<input id="api_key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" value="' + escapeHtml(apiKey) + '">',
+    '<input id="api_key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false">',
+    '<p class="hint">' + hint + '</p>',
     '<p id="error" role="alert" hidden></p>',
     '<button type="submit">Save</button>',
     '</form>',
@@ -559,8 +581,8 @@ Pebble.addEventListener('appmessage', function (event) {
 
 Pebble.addEventListener('showConfiguration', function () {
   var serverUrl = localStorage.getItem(STORAGE_URL) || '';
-  var apiKey = localStorage.getItem(STORAGE_KEY) || '';
-  var page = buildConfigPage(serverUrl, apiKey);
+  var hasKey = (localStorage.getItem(STORAGE_KEY) || '') !== '';
+  var page = buildConfigPage(serverUrl, hasKey);
   Pebble.openURL('data:text/html;charset=utf-8,' + encodeURIComponent(page));
 });
 
@@ -577,13 +599,23 @@ Pebble.addEventListener('webviewclosed', function (event) {
   }
   var serverUrl = normalizeServerUrl(trim(saved.server_url));
   var apiKey = trim(saved.api_key);
-  if (!serverUrl || !apiKey) {
+  if (!serverUrl) {
     return;
+  }
+  var oldUrl = normalizeServerUrl(localStorage.getItem(STORAGE_URL) || '');
+  var oldKey = localStorage.getItem(STORAGE_KEY) || '';
+  if (!apiKey) {
+    if (!oldKey || serverUrl !== oldUrl) {
+      return;
+    }
+    apiKey = oldKey;
   }
   localStorage.setItem(STORAGE_URL, serverUrl);
   localStorage.setItem(STORAGE_KEY, apiKey);
+  statusCurrent = false;
+  abortStatusRequest();
   if (watchReady) {
-    abortStatusRequest();
+    sendAppMessage({SettingsChanged: 1});
     requestStatus();
   }
 });

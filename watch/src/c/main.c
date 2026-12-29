@@ -830,6 +830,19 @@ static void prv_handle_command_result(DictionaryIterator *iter) {
   prv_finish_command(kind, text != NULL ? text->value->cstring : NULL);
 }
 
+static void prv_handle_settings_changed(void) {
+  if (s_confirm_window != NULL && window_stack_contains_window(s_confirm_window)) {
+    window_stack_remove(s_confirm_window, false);
+  }
+  if (s_menu_window != NULL && window_stack_contains_window(s_menu_window)) {
+    window_stack_remove(s_menu_window, false);
+  }
+  if (s_state == SCREEN_SENDING || s_state == SCREEN_RESULT) {
+    return;
+  }
+  prv_begin_refresh();
+}
+
 static void prv_inbox_received(DictionaryIterator *iter, void *context) {
   if (dict_find(iter, MESSAGE_KEY_JsReady) != NULL) {
     s_js_ready = true;
@@ -839,6 +852,11 @@ static void prv_inbox_received(DictionaryIterator *iter, void *context) {
     } else if (s_state == SCREEN_ERROR && s_error_kind == ERROR_PHONE) {
       prv_begin_refresh();
     }
+    return;
+  }
+
+  if (dict_find(iter, MESSAGE_KEY_SettingsChanged) != NULL) {
+    prv_handle_settings_changed();
     return;
   }
 
@@ -913,43 +931,14 @@ static void prv_build_menu_items(void) {
   if (s_status.unlock_allowed) {
     prv_menu_add(CMD_UNLOCK, "Unlock");
   }
-
-  if (s_status.climate == 1) {
-    prv_menu_add(CMD_CLIMATE_STOP, "Stop climate");
-  } else if (s_status.climate == 0) {
-    prv_menu_add(CMD_CLIMATE_START, "Start climate");
-  } else {
-    prv_menu_add(CMD_CLIMATE_START, "Start climate");
-    prv_menu_add(CMD_CLIMATE_STOP, "Stop climate");
-  }
-
-  if (s_status.seat_heat == 1) {
-    prv_menu_add(CMD_SEAT_OFF, "Seat heat off");
-  } else if (s_status.seat_heat == 0) {
-    prv_menu_add(CMD_SEAT_ON, "Seat heat on");
-  } else {
-    prv_menu_add(CMD_SEAT_ON, "Seat heat on");
-    prv_menu_add(CMD_SEAT_OFF, "Seat heat off");
-  }
-
-  if (s_status.wheel_heat == 1) {
-    prv_menu_add(CMD_WHEEL_OFF, "Wheel heat off");
-  } else if (s_status.wheel_heat == 0) {
-    prv_menu_add(CMD_WHEEL_ON, "Wheel heat on");
-  } else {
-    prv_menu_add(CMD_WHEEL_ON, "Wheel heat on");
-    prv_menu_add(CMD_WHEEL_OFF, "Wheel heat off");
-  }
-
-  if (s_status.battery_heat == 1) {
-    prv_menu_add(CMD_BATTERY_HEAT_OFF, "Battery heat off");
-  } else if (s_status.battery_heat == 0) {
-    prv_menu_add(CMD_BATTERY_HEAT_ON, "Battery heat on");
-  } else {
-    prv_menu_add(CMD_BATTERY_HEAT_ON, "Battery heat on");
-    prv_menu_add(CMD_BATTERY_HEAT_OFF, "Battery heat off");
-  }
-
+  prv_menu_add(CMD_CLIMATE_START, "Start climate");
+  prv_menu_add(CMD_CLIMATE_STOP, "Stop climate");
+  prv_menu_add(CMD_SEAT_ON, "Seat heat on");
+  prv_menu_add(CMD_SEAT_OFF, "Seat heat off");
+  prv_menu_add(CMD_WHEEL_ON, "Wheel heat on");
+  prv_menu_add(CMD_WHEEL_OFF, "Wheel heat off");
+  prv_menu_add(CMD_BATTERY_HEAT_ON, "Battery heat on");
+  prv_menu_add(CMD_BATTERY_HEAT_OFF, "Battery heat off");
   prv_menu_add(CMD_FIND_CAR, "Find car");
   prv_menu_add(CMD_FLASH_LIGHTS, "Flash lights");
   prv_menu_add(CMD_CLOSE_WINDOWS, "Close windows");

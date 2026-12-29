@@ -42,7 +42,8 @@
       "Command",
       "RequestId",
       "Result",
-      "ResultText"
+      "ResultText",
+      "SettingsChanged"
     ],
     "resources": {
       "media": []
