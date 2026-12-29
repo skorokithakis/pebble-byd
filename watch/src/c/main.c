@@ -1,8 +1,8 @@
 #include <pebble.h>
 
 // Aplite has 24 KB for code and heap, so keep the AppMessage buffers small.
-#define INBOX_SIZE 128
-#define OUTBOX_SIZE 32
+#define INBOX_SIZE 144
+#define OUTBOX_SIZE 48
 
 #define MESSAGE_TEXT_SIZE 64
 #define JS_READY_TIMEOUT_MS 10000
@@ -88,6 +88,7 @@ typedef struct {
   int age_seconds;
   time_t received_at;
   bool unlock_allowed;
+  int config_id;
 } CarStatus;
 
 static Window *s_window;
@@ -121,6 +122,7 @@ static AppTimer *s_command_timeout_timer;
 static MenuItem s_menu_items[14];
 static int s_menu_count;
 static int s_menu_selected;
+static int s_selection_config_id;
 static int s_confirm_choice;
 
 static DrawLine s_lines[8];
@@ -158,6 +160,7 @@ static void prv_reset_status(void) {
   s_status.age_seconds = -1;
   s_status.received_at = 0;
   s_status.unlock_allowed = false;
+  s_status.config_id = 0;
 }
 
 static void prv_copy_text(char *destination, size_t destination_size, const char *source) {
@@ -743,6 +746,7 @@ static void prv_handle_status_message(DictionaryIterator *iter, uint32_t flags) 
   s_status.age_seconds = prv_tuple_int(iter, MESSAGE_KEY_Age, -1);
   s_status.received_at = time(NULL);
   s_status.unlock_allowed = (flags & FLAG_UNLOCK_ALLOWED) != 0;
+  s_status.config_id = prv_tuple_int(iter, MESSAGE_KEY_ConfigId, 0);
 
   if (s_state == SCREEN_RESULT) {
     s_refresh_on_dismiss = false;
@@ -786,7 +790,7 @@ static void prv_command_timeout(void *context) {
   }
 }
 
-static void prv_start_command(uint8_t command) {
+static void prv_start_command(uint8_t command, int config_id) {
   if (s_state == SCREEN_SENDING || s_active_request_id != 0) {
     return;
   }
@@ -808,8 +812,10 @@ static void prv_start_command(uint8_t command) {
   if (result == APP_MSG_OK) {
     int command_value = (int)command;
     int request_id = s_active_request_id;
+    int config_id_value = config_id;
     dict_write_int(iter, MESSAGE_KEY_Command, &command_value, sizeof(command_value), true);
     dict_write_int(iter, MESSAGE_KEY_RequestId, &request_id, sizeof(request_id), true);
+    dict_write_int(iter, MESSAGE_KEY_ConfigId, &config_id_value, sizeof(config_id_value), true);
     result = app_message_outbox_send();
   }
   if (result != APP_MSG_OK) {
@@ -837,6 +843,7 @@ static void prv_handle_settings_changed(void) {
   if (s_menu_window != NULL && window_stack_contains_window(s_menu_window)) {
     window_stack_remove(s_menu_window, false);
   }
+  s_selection_config_id = 0;
   if (s_state == SCREEN_SENDING || s_state == SCREEN_RESULT) {
     return;
   }
@@ -1019,7 +1026,7 @@ static void prv_menu_select_current(void) {
     prv_open_confirm_unlock();
   } else {
     window_stack_remove(s_menu_window, false);
-    prv_start_command(command);
+    prv_start_command(command, s_selection_config_id);
   }
 }
 
@@ -1051,6 +1058,8 @@ static void prv_open_menu(void) {
   if (s_state != SCREEN_READY) {
     return;
   }
+  // Capture the status ID here so a status arriving later cannot renew an old selection.
+  s_selection_config_id = s_status.config_id;
   prv_build_menu_items();
   s_menu_selected = 0;
   if (s_menu_window == NULL) {
@@ -1134,7 +1143,7 @@ static void prv_confirm_select_handler(ClickRecognizerRef recognizer, void *cont
   if (s_confirm_choice == 1) {
     window_stack_remove(s_confirm_window, false);
     window_stack_remove(s_menu_window, false);
-    prv_start_command(CMD_UNLOCK);
+    prv_start_command(CMD_UNLOCK, s_selection_config_id);
   } else {
     window_stack_remove(s_confirm_window, false);
   }

@@ -26,9 +26,13 @@ var RESULT_NOT_SENT = 3;
 var requestInFlight = false;
 var abortActiveStatusRequest = null;
 var watchReady = false;
-var statusCurrent = false;
+var configId = newConfigId();
 var commandInFlight = false;
 var lastCommandRequestId = null;
+
+function newConfigId() {
+  return Math.floor(Math.random() * 0x7ffffffe) + 1;
+}
 
 function normalizeServerUrl(url) {
   return String(url).replace(/\/+$/, '');
@@ -134,12 +138,12 @@ function ageSeconds(updatedAt) {
 }
 
 function sendStatus(data) {
-  statusCurrent = true;
   var hasLocation = typeof data.latitude === 'number' && isFinite(data.latitude) &&
     typeof data.longitude === 'number' && isFinite(data.longitude);
 
   var message = {};
   message.Flags = makeFlags(STATE_OK, ERROR_OTHER, data.unlock_allowed === true, hasLocation);
+  message.ConfigId = configId;
   message.Battery = batteryPercent(data.battery_percent);
   message.Range = rangeKilometres(data.range_km);
   message.Locked = booleanOrUnknown(data.locked);
@@ -366,8 +370,12 @@ function handleCommandResponse(requestId, status, text) {
   }
 }
 
-function handleCommand(commandId, requestId) {
+function handleCommand(commandId, requestId, configIdFromWatch) {
   if (requestId === lastCommandRequestId) {
+    return;
+  }
+  if (configIdFromWatch !== configId) {
+    sendResult(requestId, RESULT_NOT_SENT, 'Status out of date');
     return;
   }
   if (commandInFlight) {
@@ -375,10 +383,6 @@ function handleCommand(commandId, requestId) {
     return;
   }
   lastCommandRequestId = requestId;
-  if (!statusCurrent) {
-    sendResult(requestId, RESULT_NOT_SENT, 'Status not loaded');
-    return;
-  }
   var serverUrl = normalizeServerUrl(localStorage.getItem(STORAGE_URL) || '');
   var apiKey = localStorage.getItem(STORAGE_KEY) || '';
   if (!serverUrl || !apiKey) {
@@ -573,7 +577,7 @@ Pebble.addEventListener('appmessage', function (event) {
     return;
   }
   if (payload.Command !== undefined) {
-    handleCommand(payload.Command, payload.RequestId || 0);
+    handleCommand(payload.Command, payload.RequestId || 0, payload.ConfigId);
   } else if (payload.Request !== undefined) {
     requestStatus();
   }
@@ -612,7 +616,7 @@ Pebble.addEventListener('webviewclosed', function (event) {
   }
   localStorage.setItem(STORAGE_URL, serverUrl);
   localStorage.setItem(STORAGE_KEY, apiKey);
-  statusCurrent = false;
+  configId = newConfigId();
   abortStatusRequest();
   if (watchReady) {
     sendAppMessage({SettingsChanged: 1});

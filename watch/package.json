@@ -43,7 +43,8 @@
       "RequestId",
       "Result",
       "ResultText",
-      "SettingsChanged"
+      "SettingsChanged",
+      "ConfigId"
     ],
     "resources": {
       "media": []

@@ -64,10 +64,10 @@ Run these commands on the server, in the repository root.
 4. Check the status from the server:
 
    ```sh
-   curl -fsS -H 'X-API-Key: <API_KEY>' http://127.0.0.1:8000/status
+   sed -n 's/^API_KEY=/X-API-Key: /p' .env | curl -sS -o /dev/null -w '%{http_code}\n' -H @- http://127.0.0.1:8000/status
    ```
 
-   Replace `<API_KEY>` with the value from `.env`. This reads status only. It sends no car command. The answer includes the location of the car, so do not post it in public.
+   The answer must be `200`. This command keeps the key out of the shell history and does not print the location of the car. It reads the status only and sends no car command.
 
 To see logs, run `docker compose logs -f server`. To stop the server, run `docker compose down`.
 
@@ -94,7 +94,7 @@ BYD_CONTROL_PIN=...
 
 Generate `API_KEY` with `openssl rand -hex 32`. A plain `environment_file` has no comments and no empty lines: every line must be `KEY=value`, and a line without `=` is a fatal error. Add optional `BYD_*` settings on their own lines only when you need them, and leave out the rest. See [Settings](#settings).
 
-Check status from the machine that runs Harbormaster the same way as in the Docker Compose setup, using `http://127.0.0.1:8000/status` unless you changed the host address or port.
+Check the status on the machine that runs Harbormaster with the same command as in the Docker Compose setup, but with the path of the environment file in place of `.env`. Change the address in the command if you changed the host address or port.
 
 For installing Harbormaster itself, follow its agent guide at https://harbormaster.readthedocs.io/en/latest/llms.txt.
 
@@ -254,7 +254,9 @@ After I have filled in the file:
 - Harbormaster: make sure the Harbormaster run succeeds.
 - If I chose a reverse proxy, Tailscale or Cloudflare Tunnel, help me expose the server and tell me the URL to use. Do not expose plain HTTP to the internet. Make sure any proxy in front of the server does not retry POST requests.
 
-Check the result with GET /status only. The request needs the API key from the settings file in the X-API-Key header. Read the key inside the command, so that it does not appear in the command text or the output. The response contains the location of my car, so do not print it: discard the body and show only the HTTP status code, which must be 200. Check http://127.0.0.1:8000/status first, then the URL that my phone will use. That URL must answer directly, without a redirect. Do not call any POST endpoint, do not send any car command, and do not test lock, unlock, climate, heating, find-car, flash-lights, close-windows or any other command. Never send a car command from this setup.
+Check the result with GET /status only. The response contains the location of my car, so do not print it. Use this command, with the path of the settings file in place of SETTINGS_FILE. It must print 200:
+sed -n 's/^API_KEY=/X-API-Key: /p' SETTINGS_FILE | curl -sS -o /dev/null -w '%{http_code}\n' -H @- http://127.0.0.1:8000/status
+Then run it with the URL that my phone will use. That URL must also print 200 directly, without a redirect. Do not call any POST endpoint, do not send any car command, and do not test lock, unlock, climate, heating, find-car, flash-lights, close-windows or any other command. Never send a car command from this setup.
 
 Finish by telling me:
 - where the settings file is,
