@@ -1,5 +1,6 @@
 var STORAGE_URL = 'server_url';
 var STORAGE_KEY = 'api_key';
+var STORAGE_QUICK_ACTIONS = 'quick_actions';
 
 var REQUEST_TIMEOUT_MS = 50000;
 var COMMAND_TIMEOUT_MS = 50000;
@@ -22,6 +23,32 @@ var RESULT_SUCCESS = 0;
 var RESULT_FAILURE = 1;
 var RESULT_UNKNOWN = 2;
 var RESULT_NOT_SENT = 3;
+
+var QUICK_ACTION_COUNT = 8;
+var QUICK_SHORTCUTS = [
+  'Hold Up',
+  'Hold Select',
+  'Hold Down',
+  'Hold Back',
+  'Tap Up',
+  'Tap Down',
+  'Combo Back+Up',
+  'Combo Up+Down'
+];
+var QUICK_COMMANDS = [
+  {id: 1, label: 'Lock'},
+  {id: 3, label: 'Start climate'},
+  {id: 4, label: 'Stop climate'},
+  {id: 5, label: 'Seat heat on'},
+  {id: 6, label: 'Seat heat off'},
+  {id: 7, label: 'Wheel heat on'},
+  {id: 8, label: 'Wheel heat off'},
+  {id: 9, label: 'Battery heat on'},
+  {id: 10, label: 'Battery heat off'},
+  {id: 11, label: 'Find car'},
+  {id: 12, label: 'Flash lights'},
+  {id: 13, label: 'Close windows'}
+];
 
 var requestInFlight = false;
 var abortActiveStatusRequest = null;
@@ -370,11 +397,23 @@ function handleCommandResponse(requestId, status, text) {
   }
 }
 
-function handleCommand(commandId, requestId, configIdFromWatch) {
+function handleCommand(commandId, requestId, configIdFromWatch, quickIndex) {
   if (requestId === lastCommandRequestId) {
     return;
   }
-  if (configIdFromWatch !== configId) {
+  var quick = quickIndex >= 0;
+  if (quick && (commandId === 0 || commandId === 2)) {
+    sendResult(requestId, RESULT_FAILURE, 'Command not supported');
+    return;
+  }
+  if (quick) {
+    var quickActions = readQuickActions();
+    if (quickIndex >= QUICK_ACTION_COUNT || quickActions[quickIndex] !== commandId) {
+      sendResult(requestId, RESULT_NOT_SENT, 'Quick action changed');
+      return;
+    }
+  }
+  if (!quick && configIdFromWatch !== configId) {
     sendResult(requestId, RESULT_NOT_SENT, 'Status out of date');
     return;
   }
@@ -450,6 +489,53 @@ function handleCommand(commandId, requestId, configIdFromWatch) {
   }
 }
 
+function isQuickCommand(commandId) {
+  return commandId !== 2 && commandSpec(commandId) !== null;
+}
+
+function normalizeQuickActions(value) {
+  var actions = [];
+  for (var i = 0; i < QUICK_ACTION_COUNT; i++) {
+    var id = 0;
+    if (value && typeof value.length === 'number' && i < value.length && isQuickCommand(value[i])) {
+      id = value[i];
+    }
+    actions.push(id);
+  }
+  return actions;
+}
+
+function supportsQuickActions() {
+  try {
+    var info = Pebble.getActiveWatchInfo();
+    var platform = info && info.platform;
+    return platform === 'emery' || platform === 'flint' || platform === 'gabbro';
+  } catch (err) {
+    return false;
+  }
+}
+
+function readQuickActions() {
+  var stored = localStorage.getItem(STORAGE_QUICK_ACTIONS);
+  if (!stored) {
+    return normalizeQuickActions(null);
+  }
+  try {
+    return normalizeQuickActions(JSON.parse(stored));
+  } catch (err) {
+    return normalizeQuickActions(null);
+  }
+}
+
+function packQuickActions(actions) {
+  var packed = 0;
+  for (var i = 0; i < QUICK_ACTION_COUNT; i++) {
+    var id = isQuickCommand(actions[i]) ? actions[i] : 0;
+    packed |= id << (i * 4);
+  }
+  return packed | 0;
+}
+
 function escapeHtml(value) {
   return String(value).replace(/[&<>"']/g, function (character) {
     return {
@@ -467,8 +553,9 @@ var CONFIG_CSS = [
   'main { max-width: 420px; margin: 0 auto; }',
   'h1 { margin: 0 0 20px; font-size: 20px; font-weight: 600; }',
   'label { display: block; margin: 0 0 6px; font-size: 14px; font-weight: 600; }',
-  'input { display: block; width: 100%; box-sizing: border-box; margin: 0 0 16px; padding: 12px; border: 1px solid #9ca3af; border-radius: 6px; background: #ffffff; color: #111827; font: inherit; }',
-  'input:focus { outline: 2px solid #0b63d6; outline-offset: 1px; border-color: #0b63d6; }',
+  'h2 { margin: 24px 0 16px; font-size: 17px; font-weight: 600; }',
+  'input, select { display: block; width: 100%; box-sizing: border-box; margin: 0 0 16px; padding: 12px; border: 1px solid #9ca3af; border-radius: 6px; background: #ffffff; color: #111827; font: inherit; }',
+  'input:focus, select:focus { outline: 2px solid #0b63d6; outline-offset: 1px; border-color: #0b63d6; }',
   '.hint { margin: -10px 0 16px; color: #4b5563; font-size: 14px; }',
   '#error { margin: 0 0 16px; color: #b91c1c; font-size: 14px; }',
   'button { display: block; width: 100%; padding: 12px 16px; border: 0; border-radius: 6px; background: #111827; color: #ffffff; font: inherit; font-weight: 600; cursor: pointer; }',
@@ -517,16 +604,38 @@ var CONFIG_SCRIPT = [
   '    error.hidden = true;',
   '    var returnTo = getQueryParam("return_to") || "pebblejs://close#";',
   '    var options = {server_url: url, api_key: key};',
+  '    var firstQuickAction = document.getElementById("quick_action_0");',
+  '    if (firstQuickAction) {',
+  '      var quickActions = [];',
+  '      for (var i = 0; i < 8; i++) {',
+  '        var select = document.getElementById("quick_action_" + i);',
+  '        quickActions.push(select ? parseInt(select.value, 10) || 0 : 0);',
+  '      }',
+  '      options.quick_actions = quickActions;',
+  '    }',
   '    document.location = returnTo + encodeURIComponent(JSON.stringify(options));',
   '  });',
   '})();'
 ].join('\n');
 
-function buildConfigPage(serverUrl, hasKey) {
+function buildQuickActionSelect(index, selectedId) {
+  var options = [];
+  options.push('<option value="0"' + (selectedId === 0 ? ' selected' : '') + '>Open the app</option>');
+  for (var i = 0; i < QUICK_COMMANDS.length; i++) {
+    var command = QUICK_COMMANDS[i];
+    options.push('<option value="' + command.id + '"' + (selectedId === command.id ? ' selected' : '') + '>' + escapeHtml(command.label) + '</option>');
+  }
+  return [
+    '<label for="quick_action_' + index + '">' + escapeHtml(QUICK_SHORTCUTS[index]) + '</label>',
+    '<select id="quick_action_' + index + '">' + options.join('') + '</select>'
+  ].join('\n');
+}
+
+function buildConfigPage(serverUrl, hasKey, quickActions, showQuickActions) {
   var hint = hasKey
     ? 'A key is saved. Leave this field empty to keep it. If you change the server URL, enter the key again.'
     : 'No key is saved. Enter the API key.';
-  return [
+  var page = [
     '<!DOCTYPE html>',
     '<html>',
     '<head>',
@@ -543,7 +652,16 @@ function buildConfigPage(serverUrl, hasKey) {
     '<input id="server_url" type="url" inputmode="url" autocomplete="url" autocapitalize="off" spellcheck="false" placeholder="https://byd.example.com" value="' + escapeHtml(serverUrl) + '">',
     '<label for="api_key">API key</label>',
     '<input id="api_key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false">',
-    '<p class="hint">' + hint + '</p>',
+    '<p class="hint">' + hint + '</p>'
+  ];
+  if (showQuickActions) {
+    page.push('<h2>Quick actions</h2>');
+    page.push('<p class="hint">Choose the command each watch shortcut sends. Open the app keeps the normal launch.</p>');
+    for (var i = 0; i < QUICK_ACTION_COUNT; i++) {
+      page.push(buildQuickActionSelect(i, quickActions[i] || 0));
+    }
+  }
+  page = page.concat([
     '<p id="error" role="alert" hidden></p>',
     '<button type="submit">Save</button>',
     '</form>',
@@ -551,7 +669,8 @@ function buildConfigPage(serverUrl, hasKey) {
     '<script>' + CONFIG_SCRIPT + '</script>',
     '</body>',
     '</html>'
-  ].join('\n');
+  ]);
+  return page.join('\n');
 }
 
 function parseConfigResponse(response) {
@@ -568,7 +687,7 @@ function parseConfigResponse(response) {
 
 Pebble.addEventListener('ready', function () {
   watchReady = true;
-  sendAppMessage({JsReady: 1});
+  sendAppMessage({JsReady: 1, QuickActions: packQuickActions(readQuickActions())});
 });
 
 Pebble.addEventListener('appmessage', function (event) {
@@ -577,7 +696,12 @@ Pebble.addEventListener('appmessage', function (event) {
     return;
   }
   if (payload.Command !== undefined) {
-    handleCommand(payload.Command, payload.RequestId || 0, payload.ConfigId);
+    handleCommand(
+      payload.Command,
+      payload.RequestId || 0,
+      payload.ConfigId,
+      payload.Quick === undefined ? -1 : payload.Quick
+    );
   } else if (payload.Request !== undefined) {
     requestStatus();
   }
@@ -586,7 +710,8 @@ Pebble.addEventListener('appmessage', function (event) {
 Pebble.addEventListener('showConfiguration', function () {
   var serverUrl = localStorage.getItem(STORAGE_URL) || '';
   var hasKey = (localStorage.getItem(STORAGE_KEY) || '') !== '';
-  var page = buildConfigPage(serverUrl, hasKey);
+  var quickActions = readQuickActions();
+  var page = buildConfigPage(serverUrl, hasKey, quickActions, supportsQuickActions());
   Pebble.openURL('data:text/html;charset=utf-8,' + encodeURIComponent(page));
 });
 
@@ -614,12 +739,15 @@ Pebble.addEventListener('webviewclosed', function (event) {
     }
     apiKey = oldKey;
   }
+  var quickActions = saved.quick_actions === undefined
+    ? readQuickActions()
+    : normalizeQuickActions(saved.quick_actions);
   localStorage.setItem(STORAGE_URL, serverUrl);
   localStorage.setItem(STORAGE_KEY, apiKey);
+  localStorage.setItem(STORAGE_QUICK_ACTIONS, JSON.stringify(quickActions));
   configId = newConfigId();
   abortStatusRequest();
   if (watchReady) {
-    sendAppMessage({SettingsChanged: 1});
-    requestStatus();
+    sendAppMessage({SettingsChanged: 1, QuickActions: packQuickActions(quickActions)});
   }
 });

@@ -182,6 +182,14 @@ If the result is unknown, the car may have obeyed the command. Check the car bef
 
 The watch shows "Wrong API key" when the key is rejected and "Server unreachable" when it cannot reach the server.
 
+## Quick actions
+
+Quick actions are supported on emery, flint and gabbro watches. The Quick actions section is hidden on aplite, basalt, chalk and diorite, which do not provide the quick launch action API.
+
+Assign the app to a quick launch shortcut in the watch settings, then choose a command for that shortcut in the app settings. The Quick actions section has one select for each shortcut: hold Up, hold Select, hold Down, hold Back, tap Up, tap Down, Back+Up, and Up+Down. Each shortcut can send one command, or "Open the app" (the default) for the normal launch. Refresh and Unlock are not available as quick actions. Changing quick actions does not need the API key again.
+
+When a mapped shortcut starts the app, the watch shows "Sending..." with the command and waits for the phone. On success it vibrates and returns to the watchface. On failure it shows the result or error screen, and any button closes the app. A quick action does not request the car status before or after the command. The phone sends the mapping to the watch, which saves it, so the watch knows at launch whether the shortcut has a command.
+
 ## Updates
 
 For plain Docker Compose, pull the repository and rebuild:

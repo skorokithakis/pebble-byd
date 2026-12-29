@@ -44,7 +44,9 @@
       "Result",
       "ResultText",
       "SettingsChanged",
-      "ConfigId"
+      "ConfigId",
+      "QuickActions",
+      "Quick"
     ],
     "resources": {
       "media": []

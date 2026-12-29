@@ -2,13 +2,16 @@
 
 // Aplite has 24 KB for code and heap, so keep the AppMessage buffers small.
 #define INBOX_SIZE 144
-#define OUTBOX_SIZE 48
+#define OUTBOX_SIZE 64
 
 #define MESSAGE_TEXT_SIZE 64
 #define JS_READY_TIMEOUT_MS 10000
 #define STATUS_RESPONSE_TIMEOUT_MS 55000
 #define COMMAND_RESPONSE_TIMEOUT_MS 60000
 #define LOADING_FRAME_MS 400
+
+#define PERSIST_KEY_QUICK_ACTIONS 1
+#define QUICK_ACTION_MASK 0xF
 
 #define STATE_OK 0
 #define STATE_NOT_CONFIGURED 1
@@ -118,6 +121,10 @@ static CarStatus s_status;
 
 static bool s_js_ready;
 static bool s_status_request_pending;
+static bool s_quick_mode;
+static uint8_t s_quick_command;
+static int8_t s_quick_shortcut;
+static bool s_quick_waiting_js;
 static bool s_refresh_on_dismiss;
 static int s_loading_dots;
 static AppTimer *s_loading_timer;
@@ -224,6 +231,7 @@ static void prv_set_error(int kind, const char *text) {
   prv_cancel_timer(&s_js_timeout_timer);
   prv_cancel_timer(&s_status_timeout_timer);
   s_status_request_pending = false;
+  s_quick_waiting_js = false;
   s_state = SCREEN_ERROR;
   s_error_kind = kind;
   prv_copy_text(s_message_text, sizeof(s_message_text), text);
@@ -233,7 +241,8 @@ static void prv_set_error(int kind, const char *text) {
 
 static void prv_js_timeout(void *context) {
   s_js_timeout_timer = NULL;
-  if (s_state == SCREEN_LOADING && !s_status_request_pending) {
+  if ((s_state == SCREEN_LOADING && !s_status_request_pending) ||
+      (s_state == SCREEN_SENDING && s_quick_waiting_js)) {
     prv_set_error(ERROR_PHONE, "Open the Pebble app");
   }
 }
@@ -872,7 +881,8 @@ static void prv_draw_result(GContext *ctx, GRect bounds) {
   s_lines[count++] = (DrawLine){.text = detail, .font = prv_detail_font(bounds),
                                 .color = prv_color_text(),
                                 .gap_before = (int8_t)prv_gap_section(bounds)};
-  s_lines[count++] = (DrawLine){.text = "Select: continue", .font = prv_hint_font(),
+  s_lines[count++] = (DrawLine){.text = s_quick_mode ? "Press any button" : "Select: continue",
+                                .font = prv_hint_font(),
                                 .color = prv_color_text(),
                                 .gap_before = (int8_t)prv_gap_section(bounds)};
   prv_draw_lines(ctx, bounds, s_lines, count);
@@ -1055,16 +1065,28 @@ static void prv_vibrate_result(int kind) {
   }
 }
 
+static void prv_quit_quick(void) {
+  exit_reason_set(APP_EXIT_ACTION_PERFORMED_SUCCESSFULLY);
+  window_stack_pop_all(true);
+}
+
 static void prv_finish_command(int kind, const char *text) {
   prv_cancel_timer(&s_command_timeout_timer);
   s_active_request_id = 0;
+  s_quick_waiting_js = false;
   s_result_kind = kind;
   s_result_command = s_command;
   prv_copy_text(s_message_text, sizeof(s_message_text), text);
-  s_state = SCREEN_RESULT;
   prv_vibrate_result(kind);
+  if (s_quick_mode && kind == RESULT_SUCCESS) {
+    prv_quit_quick();
+    return;
+  }
+  s_state = SCREEN_RESULT;
   prv_mark_dirty();
-  prv_request_status_background();
+  if (!s_quick_mode) {
+    prv_request_status_background();
+  }
 }
 
 static void prv_command_timeout(void *context) {
@@ -1074,8 +1096,11 @@ static void prv_command_timeout(void *context) {
   }
 }
 
-static void prv_start_command(uint8_t command, int config_id) {
-  if (s_state == SCREEN_SENDING || s_active_request_id != 0) {
+static void prv_start_command(uint8_t command, int config_id, bool quick) {
+  if (s_active_request_id != 0) {
+    return;
+  }
+  if (!quick && s_state == SCREEN_SENDING) {
     return;
   }
   s_command = command;
@@ -1096,14 +1121,56 @@ static void prv_start_command(uint8_t command, int config_id) {
   if (result == APP_MSG_OK) {
     int command_value = (int)command;
     int request_id = s_active_request_id;
-    int config_id_value = config_id;
     dict_write_int(iter, MESSAGE_KEY_Command, &command_value, sizeof(command_value), true);
     dict_write_int(iter, MESSAGE_KEY_RequestId, &request_id, sizeof(request_id), true);
-    dict_write_int(iter, MESSAGE_KEY_ConfigId, &config_id_value, sizeof(config_id_value), true);
+    if (quick) {
+      int quick_value = (int)s_quick_shortcut;
+      dict_write_int(iter, MESSAGE_KEY_Quick, &quick_value, sizeof(quick_value), true);
+    } else {
+      int config_id_value = config_id;
+      dict_write_int(iter, MESSAGE_KEY_ConfigId, &config_id_value, sizeof(config_id_value), true);
+    }
     result = app_message_outbox_send();
   }
   if (result != APP_MSG_OK) {
-    prv_finish_command(RESULT_UNKNOWN, "");
+    prv_finish_command(RESULT_NOT_SENT, "");
+  }
+}
+
+static void prv_send_quick_command(void) {
+  if (!s_quick_waiting_js) {
+    return;
+  }
+  s_quick_waiting_js = false;
+  if (s_quick_shortcut < 0) {
+    prv_finish_command(RESULT_NOT_SENT, "Quick action changed");
+    return;
+  }
+  const uint32_t packed = (uint32_t)persist_read_int(PERSIST_KEY_QUICK_ACTIONS);
+  const uint8_t current = (uint8_t)((packed >> (s_quick_shortcut * 4)) & QUICK_ACTION_MASK);
+  if (current != s_quick_command) {
+    prv_finish_command(RESULT_NOT_SENT, "Quick action changed");
+    return;
+  }
+  prv_start_command(s_quick_command, 0, true);
+}
+
+static void prv_begin_quick_command(void) {
+  prv_cancel_timer(&s_js_timeout_timer);
+  prv_cancel_timer(&s_status_timeout_timer);
+  prv_cancel_timer(&s_command_timeout_timer);
+  s_status_request_pending = false;
+  s_refresh_on_dismiss = false;
+  s_active_request_id = 0;
+  s_quick_waiting_js = true;
+  s_command = s_quick_command;
+  s_message_text[0] = '\0';
+  s_state = SCREEN_SENDING;
+  prv_mark_dirty();
+  if (s_js_ready) {
+    prv_send_quick_command();
+  } else {
+    s_js_timeout_timer = app_timer_register(JS_READY_TIMEOUT_MS, prv_js_timeout, NULL);
   }
 }
 
@@ -1128,17 +1195,34 @@ static void prv_handle_settings_changed(void) {
     window_stack_remove(s_menu_window, false);
   }
   s_selection_config_id = 0;
+  if (s_quick_mode) {
+    return;
+  }
   if (s_state == SCREEN_SENDING || s_state == SCREEN_RESULT) {
+    // The phone aborts its status request when settings change and sends no reply, so a
+    // pending request would otherwise block the refresh until the status timeout.
+    prv_cancel_timer(&s_status_timeout_timer);
+    s_status_request_pending = false;
+    s_refresh_on_dismiss = true;
     return;
   }
   prv_begin_refresh();
 }
 
 static void prv_inbox_received(DictionaryIterator *iter, void *context) {
+  Tuple *quick_actions = dict_find(iter, MESSAGE_KEY_QuickActions);
+  if (quick_actions != NULL) {
+    persist_write_int(PERSIST_KEY_QUICK_ACTIONS, quick_actions->value->int32);
+  }
+
   if (dict_find(iter, MESSAGE_KEY_JsReady) != NULL) {
     s_js_ready = true;
     prv_cancel_timer(&s_js_timeout_timer);
-    if (s_state == SCREEN_LOADING && !s_status_request_pending) {
+    if (s_quick_mode) {
+      if (s_state == SCREEN_SENDING && s_quick_waiting_js) {
+        prv_send_quick_command();
+      }
+    } else if (s_state == SCREEN_LOADING && !s_status_request_pending) {
       prv_send_status_request();
     } else if (s_state == SCREEN_ERROR && s_error_kind == ERROR_PHONE) {
       prv_begin_refresh();
@@ -1156,6 +1240,9 @@ static void prv_inbox_received(DictionaryIterator *iter, void *context) {
     return;
   }
 
+  if (s_quick_mode) {
+    return;
+  }
   Tuple *flags_tuple = dict_find(iter, MESSAGE_KEY_Flags);
   if (flags_tuple != NULL) {
     prv_handle_status_message(iter, (uint32_t)flags_tuple->value->int32);
@@ -1166,7 +1253,9 @@ static void prv_inbox_dropped(AppMessageResult reason, void *context) {
   if (s_state == SCREEN_LOADING) {
     prv_set_error(ERROR_OTHER, "Response too large");
   } else if (s_state == SCREEN_SENDING) {
-    prv_finish_command(RESULT_UNKNOWN, "");
+    if (!(s_quick_mode && s_quick_waiting_js)) {
+      prv_finish_command(RESULT_UNKNOWN, "");
+    }
   } else if (s_state == SCREEN_RESULT && s_status_request_pending) {
     prv_cancel_timer(&s_status_timeout_timer);
     s_status_request_pending = false;
@@ -1310,7 +1399,7 @@ static void prv_menu_select_current(void) {
     prv_open_confirm_unlock();
   } else {
     window_stack_remove(s_menu_window, false);
-    prv_start_command(command, s_selection_config_id);
+    prv_start_command(command, s_selection_config_id, false);
   }
 }
 
@@ -1427,7 +1516,7 @@ static void prv_confirm_select_handler(ClickRecognizerRef recognizer, void *cont
   if (s_confirm_choice == 1) {
     window_stack_remove(s_confirm_window, false);
     window_stack_remove(s_menu_window, false);
-    prv_start_command(CMD_UNLOCK, s_selection_config_id);
+    prv_start_command(CMD_UNLOCK, s_selection_config_id, false);
   } else {
     window_stack_remove(s_confirm_window, false);
   }
@@ -1467,7 +1556,21 @@ static void prv_open_confirm_unlock(void) {
   window_stack_push(s_confirm_window, true);
 }
 
+static bool prv_quick_quit_on_click(void) {
+  if (!s_quick_mode) {
+    return false;
+  }
+  if (s_state == SCREEN_RESULT || s_state == SCREEN_ERROR || s_state == SCREEN_NOT_CONFIGURED) {
+    prv_quit_quick();
+    return true;
+  }
+  return false;
+}
+
 static void prv_up_click_handler(ClickRecognizerRef recognizer, void *context) {
+  if (prv_quick_quit_on_click()) {
+    return;
+  }
   if (s_state == SCREEN_READY && s_page > 0) {
     s_page--;
     prv_mark_dirty();
@@ -1475,6 +1578,9 @@ static void prv_up_click_handler(ClickRecognizerRef recognizer, void *context) {
 }
 
 static void prv_down_click_handler(ClickRecognizerRef recognizer, void *context) {
+  if (prv_quick_quit_on_click()) {
+    return;
+  }
   if (s_state == SCREEN_READY && s_page < 1) {
     s_page++;
     prv_mark_dirty();
@@ -1482,6 +1588,9 @@ static void prv_down_click_handler(ClickRecognizerRef recognizer, void *context)
 }
 
 static void prv_select_click_handler(ClickRecognizerRef recognizer, void *context) {
+  if (prv_quick_quit_on_click()) {
+    return;
+  }
   if (s_state == SCREEN_READY) {
     prv_open_menu();
   } else if (s_state == SCREEN_RESULT) {
@@ -1491,10 +1600,21 @@ static void prv_select_click_handler(ClickRecognizerRef recognizer, void *contex
   }
 }
 
+static void prv_back_click_handler(ClickRecognizerRef recognizer, void *context) {
+  if (s_state == SCREEN_RESULT || s_state == SCREEN_ERROR || s_state == SCREEN_NOT_CONFIGURED) {
+    prv_quit_quick();
+    return;
+  }
+  window_stack_pop(true);
+}
+
 static void prv_click_config_provider(void *context) {
   window_single_click_subscribe(BUTTON_ID_UP, prv_up_click_handler);
   window_single_click_subscribe(BUTTON_ID_DOWN, prv_down_click_handler);
   window_single_click_subscribe(BUTTON_ID_SELECT, prv_select_click_handler);
+  if (s_quick_mode) {
+    window_single_click_subscribe(BUTTON_ID_BACK, prv_back_click_handler);
+  }
 }
 
 static void prv_window_load(Window *window) {
@@ -1513,6 +1633,42 @@ static void prv_window_unload(Window *window) {
   s_layer = NULL;
 }
 
+static int prv_quick_shortcut_index(AppQuickLaunchAction action, ButtonId button) {
+  if (action == APP_QUICK_LAUNCH_ACTION_HOLD) {
+    if (button == BUTTON_ID_UP) {
+      return 0;
+    }
+    if (button == BUTTON_ID_SELECT) {
+      return 1;
+    }
+    if (button == BUTTON_ID_DOWN) {
+      return 2;
+    }
+    if (button == BUTTON_ID_BACK) {
+      return 3;
+    }
+  } else if (action == APP_QUICK_LAUNCH_ACTION_TAP) {
+    if (button == BUTTON_ID_UP) {
+      return 4;
+    }
+    if (button == BUTTON_ID_DOWN) {
+      return 5;
+    }
+  } else if (action == APP_QUICK_LAUNCH_ACTION_COMBO) {
+    if (button == BUTTON_ID_BACK) {
+      return 6;
+    }
+    if (button == BUTTON_ID_UP) {
+      return 7;
+    }
+  }
+  return -1;
+}
+
+static bool prv_is_quick_command(uint8_t command) {
+  return command != CMD_REFRESH && command != CMD_UNLOCK && command <= CMD_CLOSE_WINDOWS;
+}
+
 static void prv_init(void) {
   s_state = SCREEN_LOADING;
   s_page = 0;
@@ -1527,6 +1683,24 @@ static void prv_init(void) {
   }
   s_active_request_id = 0;
   s_result_kind = RESULT_FAILURE;
+  s_quick_mode = false;
+  s_quick_command = CMD_REFRESH;
+  s_quick_shortcut = -1;
+  s_quick_waiting_js = false;
+  if (launch_reason() == APP_LAUNCH_QUICK_LAUNCH) {
+    const AppQuickLaunchAction action = (AppQuickLaunchAction)launch_get_quick_launch_action();
+    const ButtonId button = (ButtonId)launch_button();
+    const int shortcut = prv_quick_shortcut_index(action, button);
+    if (shortcut >= 0) {
+      const uint32_t packed = (uint32_t)persist_read_int(PERSIST_KEY_QUICK_ACTIONS);
+      const uint8_t command = (uint8_t)((packed >> (shortcut * 4)) & QUICK_ACTION_MASK);
+      if (prv_is_quick_command(command)) {
+        s_quick_mode = true;
+        s_quick_command = command;
+        s_quick_shortcut = (int8_t)shortcut;
+      }
+    }
+  }
   prv_reset_status();
 
   s_window = window_create();
@@ -1544,7 +1718,11 @@ static void prv_init(void) {
   app_message_register_outbox_failed(prv_outbox_failed);
   app_message_open(INBOX_SIZE, OUTBOX_SIZE);
 
-  prv_begin_refresh();
+  if (s_quick_mode) {
+    prv_begin_quick_command();
+  } else {
+    prv_begin_refresh();
+  }
 }
 
 static void prv_deinit(void) {
