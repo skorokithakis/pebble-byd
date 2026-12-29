@@ -64,7 +64,7 @@ Run these commands on the server, in the repository root.
 4. Check the status from the server:
 
    ```sh
-   sed -n 's/^API_KEY=/X-API-Key: /p' .env | curl -sS -o /dev/null -w '%{http_code}\n' -H @- http://127.0.0.1:8000/status
+   sed -n 's/^API_KEY=/X-API-Key: /p' .env | curl -q -sS -o /dev/null -w '%{http_code}\n' -H @- http://127.0.0.1:8000/status
    ```
 
    The answer must be `200`. This command keeps the key out of the shell history and does not print the location of the car. It reads the status only and sends no car command.
@@ -255,7 +255,7 @@ After I have filled in the file:
 - If I chose a reverse proxy, Tailscale or Cloudflare Tunnel, help me expose the server and tell me the URL to use. Do not expose plain HTTP to the internet. Make sure any proxy in front of the server does not retry POST requests.
 
 Check the result with GET /status only. The response contains the location of my car, so do not print it. Use this command, with the path of the settings file in place of SETTINGS_FILE. It must print 200:
-sed -n 's/^API_KEY=/X-API-Key: /p' SETTINGS_FILE | curl -sS -o /dev/null -w '%{http_code}\n' -H @- http://127.0.0.1:8000/status
+sed -n 's/^API_KEY=/X-API-Key: /p' SETTINGS_FILE | curl -q -sS -o /dev/null -w '%{http_code}\n' -H @- http://127.0.0.1:8000/status
 Then run it with the URL that my phone will use. That URL must also print 200 directly, without a redirect. Do not call any POST endpoint, do not send any car command, and do not test lock, unlock, climate, heating, find-car, flash-lights, close-windows or any other command. Never send a car command from this setup.
 
 Finish by telling me:
