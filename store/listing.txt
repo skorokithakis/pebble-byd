@@ -1,0 +1,19 @@
+App name: Watch for BYD
+Category: Remotes
+
+Description:
+Watch for BYD is an unofficial Pebble watch app and small server for BYD cars. It is not affiliated with or endorsed by BYD.
+
+The watch shows battery charge, range, lock state, climate, seat, steering wheel and battery heating, and location when the car reports it. It can lock the car, control climate and heating, find the car, flash the lights and close the windows.
+
+On emery, flint and gabbro, quick launch shortcuts can send a command without navigating to the actions menu. You can map them in the app settings.
+
+You need to run the server yourself. One server serves one car, and you need a BYD account and an API key. Setup instructions are at https://github.com/skorokithakis/pebble-byd. Enter the server URL and API key in the watch app settings.
+
+Unlock is off by default. The server allows it only when ALLOW_UNLOCK is turned on, and the watch asks for confirmation before sending the command. Whoever has the API key can control the car.
+
+Website URL: https://github.com/skorokithakis/pebble-byd
+Source code URL: https://github.com/skorokithakis/pebble-byd
+
+Release notes:
+Initial release. Supports aplite, basalt, chalk, diorite, emery, flint and gabbro.
