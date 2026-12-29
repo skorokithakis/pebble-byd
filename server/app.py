@@ -445,6 +445,11 @@ class PybydCar(CarBackend):
             else:
                 if not vehicles:
                     raise BydError("The BYD account has no vehicles")
+                # Nothing guarantees the order of the BYD vehicle list, so the first car
+                # could be a different car after a restart. A command to the wrong car
+                # is worse than an error, so the owner must choose with BYD_VIN.
+                if len(vehicles) > 1:
+                    raise ApiError(502, "byd_error", "Set BYD_VIN on server")
                 vin = vehicles[0].vin
         except BaseException:
             try:

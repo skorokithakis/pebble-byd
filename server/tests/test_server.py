@@ -484,7 +484,7 @@ async def test_session_expiry_during_poll_relogs_next_request(monkeypatch: pytes
 
 async def test_selected_vin_survives_reversed_vehicle_order() -> None:
     async with _real_app() as (test_client, stub, _car):
-        stub.vehicles = [VIN, OTHER_VIN]
+        stub.vehicles = [VIN]
         stub.trigger_mode = "lost"
         first = await test_client.post("/lock", headers=VALID_HEADERS)
         assert first.status == 504
@@ -499,8 +499,9 @@ async def test_selected_vin_survives_reversed_vehicle_order() -> None:
 
 async def test_selected_vin_missing_from_account_does_not_select_another() -> None:
     async with _real_app() as (test_client, stub, _car):
-        stub.vehicles = [VIN, OTHER_VIN]
+        stub.vehicles = [VIN]
         assert (await test_client.post("/lock", headers=VALID_HEADERS)).status == 200
+        stub.vehicles = [VIN, OTHER_VIN]
         stub.trigger_mode = "lost"
         assert (await test_client.post("/lock", headers=VALID_HEADERS)).status == 504
         triggers = stub.trigger_count
@@ -510,6 +511,18 @@ async def test_selected_vin_missing_from_account_does_not_select_another() -> No
         assert response.status == 502
         assert await response.json() == {"code": "byd_error", "message": "Car not in account"}
         assert stub.trigger_count == triggers
+
+
+async def test_multiple_vehicles_without_configured_vin_returns_error() -> None:
+    async with _real_app() as (test_client, stub, _car):
+        stub.vehicles = [VIN, OTHER_VIN]
+        for response in (
+            await test_client.get("/status", headers=VALID_HEADERS),
+            await test_client.post("/lock", headers=VALID_HEADERS),
+        ):
+            assert response.status == 502
+            assert await response.json() == {"code": "byd_error", "message": "Set BYD_VIN on server"}
+        assert stub.trigger_count == 0
 
 
 async def test_timeout_after_trigger_discards_client(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -50,6 +50,7 @@ on the watch.
 | 502 | `byd_unreachable` | `BYD unreachable` | The BYD service could not be reached. |
 | 502 | `byd_error` | `BYD error` | Another BYD API error. |
 | 502 | `byd_error` | `Car not in account` | The selected car is no longer in the BYD account. |
+| 502 | `byd_error` | `Set BYD_VIN on server` | The BYD account has more than one car and no `BYD_VIN` is configured. |
 | 500 | `internal_error` | `Server error` | Unexpected server error. |
 | other | `http_error` | `Request error` | Another HTTP error. |
 

@@ -122,7 +122,7 @@ These are the settings the server and `compose.yaml` use. Values come from the e
 | `BYD_USERNAME` | required unless `FAKE_CAR=true` | BYD account email or phone number. |
 | `BYD_PASSWORD` | required unless `FAKE_CAR=true` | BYD account password. BYD uses only the first 21 characters. |
 | `BYD_CONTROL_PIN` | unset | 6-digit control PIN from the BYD app. Needed for commands; status can work without it. |
-| `BYD_VIN` | first vehicle | Optional. Select one car from the account. |
+| `BYD_VIN` | the only car | Selects one car from the account. Optional when the account has one car. Required when it has more than one: without it the server refuses status and commands, and the watch shows "Set BYD_VIN on server". |
 | `BYD_BASE_URL` | `https://dilinkappoversea-eu.byd.auto` | Optional. Must match the account region. |
 | `BYD_COUNTRY_CODE` | `NL` | Optional. ISO country code for the account region. |
 | `BYD_LANGUAGE` | `en` | Optional. Language code. |
@@ -244,7 +244,7 @@ Settings file rules for both modes:
 - If the settings file has no API_KEY, generate one with `openssl rand -hex 32` and write it into the file without printing it. If it already has one, keep it.
 - Create the required lines BYD_USERNAME, BYD_PASSWORD and BYD_CONTROL_PIN as placeholders for me to fill in, or keep them if they are already set. Tell me to edit the settings file directly and never ask me for these values in this chat. Do not print them.
 - Leave ALLOW_UNLOCK off (omit it or set it to false) unless I explicitly ask you to turn it on.
-- Set optional BYD_* settings only when needed (BYD_BASE_URL, BYD_COUNTRY_CODE, BYD_LANGUAGE, BYD_TIME_ZONE, BYD_IDENTIFIER_TYPE, BYD_VIN). Leave a setting out instead of leaving it blank. The defaults are EU settings.
+- Set optional BYD_* settings only when needed (BYD_BASE_URL, BYD_COUNTRY_CODE, BYD_LANGUAGE, BYD_TIME_ZONE, BYD_IDENTIFIER_TYPE, BYD_VIN). Set BYD_VIN when the account has more than one car. Leave a setting out instead of leaving it blank. The defaults are EU settings.
 - In .env, put single quotes around the BYD_PASSWORD value, because Compose changes unquoted values that contain $ or #. In a Harbormaster environment_file, do not add quotes.
 - Set the mode of the settings file to 600.
 - Do not commit the settings file, and do not print any key or secret in the chat.
