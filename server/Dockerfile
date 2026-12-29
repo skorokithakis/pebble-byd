@@ -15,5 +15,8 @@ RUN uv sync --frozen --no-dev --no-install-project --python /usr/local/bin/pytho
 
 COPY app.py ./
 
+RUN useradd --system --no-create-home --shell /usr/sbin/nologin app
+USER app
+
 EXPOSE 8000
 CMD ["python", "app.py"]

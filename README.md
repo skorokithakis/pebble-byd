@@ -139,6 +139,8 @@ Optional `BYD_*` settings must be left out when you do not need them. Do not wri
 
 The default BYD settings are for the EU: `BYD_BASE_URL=https://dilinkappoversea-eu.byd.auto`, `BYD_COUNTRY_CODE=NL`, `BYD_LANGUAGE=en`, `BYD_TIME_ZONE=Europe/Amsterdam`. These are pybyd's defaults. The pybyd repository includes reference captures for an AU endpoint, `https://dilinkappoversea-au.byd.auto`, and no other regional base URLs. For any other region, find the correct `BYD_BASE_URL` and `BYD_COUNTRY_CODE` by checking pybyd's repository and issues or by capturing the base URL from the BYD app's network traffic. Do not guess a base URL.
 
+If a phone is lost or the API key leaks, replace the key. Set a new `API_KEY` in the settings file and restart the server. Harbormaster restarts the app when the configuration changes; with plain Docker Compose, run `docker compose up -d`. Then enter the new key in the watch settings.
+
 ## Watch app setup
 
 The watch app is not in the Pebble app store yet. Build and install it with the `pebble` tool. Install the tool and SDK first; Pebble's guide is at https://developer.repebble.com/guides/tools-and-resources/pebble-tool/.
