@@ -60,6 +60,11 @@ typedef enum {
   SCREEN_RESULT,
 } ScreenState;
 
+typedef enum {
+  STATE_ICON_LOCK,
+  STATE_ICON_CLIMATE,
+} StateIcon;
+
 // Text and buffers are static because the app stack is small and the drawing
 // code is not reentrant.
 typedef struct {
@@ -73,6 +78,13 @@ typedef struct {
   uint8_t command;
   const char *label;
 } MenuItem;
+
+typedef struct {
+  int icon_x;
+  int icon_size;
+  int text_x;
+  int text_width;
+} StateRowLayout;
 
 typedef struct {
   int battery;
@@ -292,9 +304,34 @@ static void prv_request_status_background(void) {
   prv_send_status_request();
 }
 
-static GFont prv_battery_font(GRect bounds) {
-  (void)bounds;
+static GFont prv_battery_value_font(GRect bounds) {
+  // The round 180x180 screen has less vertical room than the rectangular 144x168 one.
+  if (PBL_IF_ROUND_ELSE(bounds.size.w < 240, false)) {
+    return fonts_get_system_font(FONT_KEY_BITHAM_30_BLACK);
+  }
   return fonts_get_system_font(FONT_KEY_BITHAM_42_BOLD);
+}
+
+static GFont prv_battery_unknown_font(void) {
+  return fonts_get_system_font(FONT_KEY_GOTHIC_28_BOLD);
+}
+
+static GFont prv_state_font(GRect bounds) {
+  return fonts_get_system_font(bounds.size.w >= 190 ? FONT_KEY_GOTHIC_18 : FONT_KEY_GOTHIC_14);
+}
+
+static int prv_icon_size(GRect bounds) {
+  if (bounds.size.w >= 240) {
+    return 22;
+  }
+  if (bounds.size.w >= 190) {
+    return 18;
+  }
+  return 14;
+}
+
+static int prv_gauge_height(GRect bounds) {
+  return bounds.size.w >= 190 ? 10 : 8;
 }
 
 static GFont prv_title_font(GRect bounds) {
@@ -343,6 +380,10 @@ static int prv_gap_row(GRect bounds) {
 
 static int prv_dots_y(GRect bounds) {
   return PBL_IF_ROUND_ELSE(bounds.size.h - bounds.size.h / 9, bounds.size.h - 10);
+}
+
+static int prv_dot_radius(GRect bounds) {
+  return bounds.size.w >= 240 ? 3 : 2;
 }
 
 static GRect prv_content_rect(GRect bounds) {
@@ -442,14 +483,156 @@ static void prv_format_age(char *buffer, size_t buffer_size) {
   }
 }
 
-static void prv_format_coord(char *buffer, size_t buffer_size, const char *prefix, int32_t value_e4) {
+static void prv_format_coord(char *buffer, size_t buffer_size, int32_t value_e4) {
   const int32_t magnitude = value_e4 < 0 ? -value_e4 : value_e4;
-  snprintf(buffer, buffer_size, "%s %s%d.%04d", prefix, value_e4 < 0 ? "-" : "", (int)(magnitude / 10000),
+  snprintf(buffer, buffer_size, "%s%d.%04d", value_e4 < 0 ? "-" : "", (int)(magnitude / 10000),
            (int)(magnitude % 10000));
 }
 
+static int prv_text_height(const char *text, GFont font, int width) {
+  const GRect box = GRect(0, 0, width, 4096);
+  return graphics_text_layout_get_content_size(text, font, box, GTextOverflowModeWordWrap,
+                                               GTextAlignmentCenter)
+      .h;
+}
+
+static int prv_text_width(const char *text, GFont font) {
+  const GRect box = GRect(0, 0, 4096, 4096);
+  return graphics_text_layout_get_content_size(text, font, box, GTextOverflowModeWordWrap,
+                                               GTextAlignmentLeft)
+      .w;
+}
+
+static int prv_footer_age_y(GRect bounds) {
+  const GRect content = prv_content_rect(bounds);
+  const int hint_height = prv_text_height("Select: actions", prv_hint_font(), content.size.w);
+  const int age_height =
+      prv_text_height("Updated 59 min ago", prv_age_font(bounds), content.size.w);
+  const int dots_top = prv_dots_y(bounds) - prv_dot_radius(bounds);
+  const int footer_gap = bounds.size.w >= 190 ? 3 : 2;
+  const int hint_y = dots_top - footer_gap - hint_height;
+  return hint_y - prv_gap_row(bounds) - age_height;
+}
+
+static GRect prv_body_rect(GRect bounds) {
+  const GRect content = prv_content_rect(bounds);
+  const int footer_top = prv_footer_age_y(bounds);
+  int height = footer_top - prv_gap_section(bounds) - content.origin.y;
+  if (height < 0) {
+    height = 0;
+  }
+  return GRect(content.origin.x, content.origin.y, content.size.w, height);
+}
+
+static void prv_draw_lock_icon(GContext *ctx, GRect box, int locked) {
+  const int size = box.size.w;
+  const int body_width = size - 2;
+  const int body_height = size * 55 / 100;
+  const int body_x = box.origin.x + 1;
+  const int body_y = box.origin.y + size - body_height;
+  const int body_top = body_y;
+
+  const int shackle_width = body_width - 4;
+  const int left = box.origin.x + (size - shackle_width) / 2;
+  const int right = left + shackle_width;
+  const int top = box.origin.y + 1;
+  const int stroke = 2;
+
+  graphics_context_set_stroke_color(ctx, prv_color_text());
+  graphics_context_set_stroke_width(ctx, stroke);
+  graphics_draw_line(ctx, GPoint(left, body_top), GPoint(left, top));
+  graphics_draw_line(ctx, GPoint(left, top), GPoint(right, top));
+  if (locked == 0) {
+    const int open_end = top + (body_top - top) / 2;
+    graphics_draw_line(ctx, GPoint(right, top), GPoint(right, open_end));
+  } else {
+    graphics_draw_line(ctx, GPoint(right, top), GPoint(right, body_top));
+  }
+
+  const GRect body = GRect(body_x, body_y, body_width, body_height);
+  if (locked < 0) {
+    graphics_context_set_stroke_width(ctx, 1);
+    graphics_draw_round_rect(ctx, body, 1);
+  } else {
+    graphics_context_set_fill_color(ctx, prv_color_text());
+    graphics_fill_rect(ctx, body, 1, GCornersAll);
+  }
+}
+
+static void prv_draw_climate_icon(GContext *ctx, GRect box) {
+  const int size = box.size.w;
+  const int radius = size / 4;
+  const int center_x = box.origin.x + size / 2;
+  const int bulb_center_y = box.origin.y + size - radius;
+  const int stem_top = box.origin.y + 1;
+
+  graphics_context_set_stroke_color(ctx, prv_color_text());
+  graphics_context_set_stroke_width(ctx, size >= 22 ? 3 : 2);
+  graphics_draw_line(ctx, GPoint(center_x, stem_top), GPoint(center_x, bulb_center_y));
+  graphics_context_set_fill_color(ctx, prv_color_text());
+  graphics_fill_circle(ctx, GPoint(center_x, bulb_center_y), radius);
+}
+
+static void prv_draw_battery_gauge(GContext *ctx, GRect gauge, int battery) {
+  const int radius = gauge.size.h / 2;
+  graphics_context_set_stroke_color(ctx, prv_color_text());
+  graphics_context_set_stroke_width(ctx, 1);
+  graphics_draw_round_rect(ctx, gauge, radius);
+
+  if (battery < 0) {
+    const int center_x = gauge.origin.x + gauge.size.w / 2;
+    const int center_y = gauge.origin.y + gauge.size.h / 2;
+    const int half_width = gauge.size.h >= 10 ? 5 : 4;
+    const int half_height = gauge.size.h >= 10 ? 3 : 2;
+    graphics_draw_line(ctx, GPoint(center_x - half_width, center_y - half_height),
+                       GPoint(center_x + half_width, center_y + half_height));
+    graphics_draw_line(ctx, GPoint(center_x - half_width, center_y + half_height),
+                       GPoint(center_x + half_width, center_y - half_height));
+    return;
+  }
+  if (battery == 0) {
+    return;
+  }
+
+  const int inset = 2;
+  const int inner_width = gauge.size.w - 2 * inset;
+  const int inner_height = gauge.size.h - 2 * inset;
+  if (inner_width <= 0 || inner_height <= 0) {
+    return;
+  }
+  const int percent = battery > 100 ? 100 : battery;
+  int fill_width = inner_width * percent / 100;
+  if (fill_width < inner_height) {
+    fill_width = inner_height;
+  }
+  if (fill_width > inner_width) {
+    fill_width = inner_width;
+  }
+  graphics_context_set_fill_color(ctx, prv_color_accent());
+  graphics_fill_rect(ctx,
+                     GRect(gauge.origin.x + inset, gauge.origin.y + inset, fill_width, inner_height),
+                     inner_height / 2, GCornersAll);
+}
+
+static void prv_draw_state_row(GContext *ctx, int y, int row_height, const char *text, GFont font,
+                               const StateRowLayout *layout, StateIcon icon, int lock_state) {
+  const GRect icon_box =
+      GRect(layout->icon_x, y + (row_height - layout->icon_size) / 2, layout->icon_size,
+            layout->icon_size);
+  if (icon == STATE_ICON_LOCK) {
+    prv_draw_lock_icon(ctx, icon_box, lock_state);
+  } else {
+    prv_draw_climate_icon(ctx, icon_box);
+  }
+  const int text_height = prv_text_height(text, font, layout->text_width);
+  graphics_context_set_text_color(ctx, prv_color_text());
+  graphics_draw_text(ctx, text, font,
+                     GRect(layout->text_x, y + (row_height - text_height) / 2, layout->text_width,
+                           text_height),
+                     GTextOverflowModeWordWrap, GTextAlignmentLeft, NULL);
+}
+
 static void prv_draw_status(GContext *ctx, GRect bounds) {
-  const GFont lock_font = prv_lock_font(bounds);
   if (s_status.battery < 0) {
     snprintf(s_battery_text, sizeof(s_battery_text), "Unknown");
   } else {
@@ -464,65 +647,148 @@ static void prv_draw_status(GContext *ctx, GRect bounds) {
   snprintf(s_climate_text, sizeof(s_climate_text), "Climate %s", prv_on_off_text(s_status.climate));
   prv_format_age(s_age_text, sizeof(s_age_text));
 
-  const GFont row_font = prv_row_font(bounds);
-  int count = 0;
-  s_lines[count++] = (DrawLine){.text = s_battery_text,
-                                .font = s_status.battery < 0 ? lock_font : prv_battery_font(bounds),
-                                .color = prv_color_accent(), .gap_before = 0};
-  s_lines[count++] = (DrawLine){.text = s_lock_text, .font = lock_font, .color = prv_color_text(),
-                                .gap_before = 0};
-  s_lines[count++] = (DrawLine){.text = s_range_text, .font = row_font, .color = prv_color_text(),
-                                .gap_before = (int8_t)prv_gap_section(bounds)};
-  s_lines[count++] = (DrawLine){.text = s_climate_text, .font = row_font, .color = prv_color_text(),
-                                .gap_before = (int8_t)prv_gap_row(bounds)};
-  s_lines[count++] = (DrawLine){.text = s_age_text, .font = prv_age_font(bounds),
-                                .color = prv_color_text(),
-                                .gap_before = (int8_t)prv_gap_section(bounds)};
-  s_lines[count++] = (DrawLine){.text = "Select: actions", .font = prv_hint_font(),
-                                .color = prv_color_text(),
-                                .gap_before = (int8_t)prv_gap_row(bounds)};
-  prv_draw_lines(ctx, bounds, s_lines, count);
+  const GRect body = prv_body_rect(bounds);
+  const bool battery_known = s_status.battery >= 0;
+  const GFont value_font =
+      battery_known ? prv_battery_value_font(bounds) : prv_battery_unknown_font();
+  const GFont range_font = prv_row_font(bounds);
+  const GFont state_font = prv_state_font(bounds);
+  const int icon_size = prv_icon_size(bounds);
+  const int gauge_height = prv_gauge_height(bounds);
+
+  const int value_height = prv_text_height(s_battery_text, value_font, body.size.w);
+  const int range_height = prv_text_height(s_range_text, range_font, body.size.w);
+  const int lock_text_height = prv_text_height(s_lock_text, state_font, body.size.w);
+  const int climate_text_height = prv_text_height(s_climate_text, state_font, body.size.w);
+  const int lock_height = lock_text_height > icon_size ? lock_text_height : icon_size;
+  const int climate_height = climate_text_height > icon_size ? climate_text_height : icon_size;
+  const int gap_small = bounds.size.w >= 190 ? 3 : 2;
+  const int gap_section = prv_gap_section(bounds);
+  const int gap_rows = bounds.size.w >= 190 ? prv_gap_row(bounds) : 1;
+  const int total_height = value_height + gap_small + gauge_height + gap_small + range_height +
+                           gap_section + lock_height + gap_rows + climate_height;
+
+  const int state_gap = bounds.size.w >= 190 ? 5 : 3;
+  const int lock_column_width = prv_text_width("Lock unknown", state_font);
+  const int climate_column_width = prv_text_width("Climate unknown", state_font);
+  int text_width =
+      lock_column_width > climate_column_width ? lock_column_width : climate_column_width;
+  const int group_width = icon_size + state_gap + text_width;
+  int group_x = body.origin.x + (body.size.w - group_width) / 2;
+  if (group_x < body.origin.x) {
+    group_x = body.origin.x;
+  }
+  const int available_text_width = body.origin.x + body.size.w - (group_x + icon_size + state_gap);
+  if (available_text_width < text_width) {
+    text_width = available_text_width > 0 ? available_text_width : 0;
+  }
+  const StateRowLayout state_layout = (StateRowLayout){
+      .icon_x = group_x,
+      .icon_size = icon_size,
+      .text_x = group_x + icon_size + state_gap,
+      .text_width = text_width,
+  };
+
+  int y = body.origin.y + (body.size.h - total_height) / 2;
+  if (y < body.origin.y) {
+    y = body.origin.y;
+  }
+
+  graphics_context_set_text_color(ctx, battery_known ? prv_color_accent() : prv_color_text());
+  graphics_draw_text(ctx, s_battery_text, value_font,
+                     GRect(body.origin.x, y, body.size.w, value_height),
+                     GTextOverflowModeWordWrap, GTextAlignmentCenter, NULL);
+  y += value_height + gap_small;
+
+  prv_draw_battery_gauge(ctx, GRect(body.origin.x, y, body.size.w, gauge_height),
+                         s_status.battery);
+  y += gauge_height + gap_small;
+
+  graphics_context_set_text_color(ctx, prv_color_text());
+  graphics_draw_text(ctx, s_range_text, range_font, GRect(body.origin.x, y, body.size.w, range_height),
+                     GTextOverflowModeWordWrap, GTextAlignmentCenter, NULL);
+  y += range_height + gap_section;
+
+  prv_draw_state_row(ctx, y, lock_height, s_lock_text, state_font, &state_layout,
+                     STATE_ICON_LOCK, s_status.locked);
+  y += lock_height + gap_rows;
+
+  prv_draw_state_row(ctx, y, climate_height, s_climate_text, state_font, &state_layout,
+                     STATE_ICON_CLIMATE, 0);
+}
+
+static void prv_draw_detail_row(GContext *ctx, GRect body, int y, int row_height,
+                                const char *label, const char *value, GFont font,
+                                GColor value_color) {
+  graphics_context_set_text_color(ctx, prv_color_text());
+  graphics_draw_text(ctx, label, font, GRect(body.origin.x, y, body.size.w, row_height),
+                     GTextOverflowModeWordWrap, GTextAlignmentLeft, NULL);
+  graphics_context_set_text_color(ctx, value_color);
+  graphics_draw_text(ctx, value, font, GRect(body.origin.x, y, body.size.w, row_height),
+                     GTextOverflowModeWordWrap, GTextAlignmentRight, NULL);
+}
+
+static void prv_draw_divider(GContext *ctx, GRect body, int y) {
+  graphics_context_set_stroke_color(ctx, prv_color_text());
+  graphics_context_set_stroke_width(ctx, 1);
+  graphics_draw_line(ctx, GPoint(body.origin.x, y),
+                     GPoint(body.origin.x + body.size.w - 1, y));
 }
 
 static void prv_draw_second(GContext *ctx, GRect bounds) {
-  snprintf(s_seat_text, sizeof(s_seat_text), "Seat heat %s", prv_on_off_text(s_status.seat_heat));
-  snprintf(s_wheel_text, sizeof(s_wheel_text), "Wheel heat %s", prv_on_off_text(s_status.wheel_heat));
-  snprintf(s_battery_heat_text, sizeof(s_battery_heat_text), "Battery heat %s",
+  snprintf(s_seat_text, sizeof(s_seat_text), "%s", prv_on_off_text(s_status.seat_heat));
+  snprintf(s_wheel_text, sizeof(s_wheel_text), "%s", prv_on_off_text(s_status.wheel_heat));
+  snprintf(s_battery_heat_text, sizeof(s_battery_heat_text), "%s",
            prv_on_off_text(s_status.battery_heat));
-  prv_format_age(s_age_text, sizeof(s_age_text));
-
   if (s_status.has_location) {
-    prv_format_coord(s_lat_text, sizeof(s_lat_text), "Lat", s_status.latitude_e4);
-    prv_format_coord(s_lon_text, sizeof(s_lon_text), "Lon", s_status.longitude_e4);
-  } else {
-    snprintf(s_lat_text, sizeof(s_lat_text), "Location unknown");
+    prv_format_coord(s_lat_text, sizeof(s_lat_text), s_status.latitude_e4);
+    prv_format_coord(s_lon_text, sizeof(s_lon_text), s_status.longitude_e4);
   }
 
-  const GFont row_font = prv_row_font(bounds);
-  int count = 0;
-  s_lines[count++] = (DrawLine){.text = s_seat_text, .font = row_font, .color = prv_color_text(),
-                                .gap_before = 0};
-  s_lines[count++] = (DrawLine){.text = s_wheel_text, .font = row_font, .color = prv_color_text(),
-                                .gap_before = (int8_t)prv_gap_row(bounds)};
-  s_lines[count++] = (DrawLine){.text = s_battery_heat_text, .font = row_font,
-                                .color = prv_color_text(),
-                                .gap_before = (int8_t)prv_gap_row(bounds)};
-  if (s_status.has_location) {
-    s_lines[count++] = (DrawLine){.text = s_lat_text, .font = row_font, .color = prv_color_text(),
-                                  .gap_before = (int8_t)prv_gap_section(bounds)};
-    s_lines[count++] = (DrawLine){.text = s_lon_text, .font = row_font, .color = prv_color_text(),
-                                  .gap_before = 0};
-  } else {
-    s_lines[count++] = (DrawLine){.text = s_lat_text, .font = row_font, .color = prv_color_text(),
-                                  .gap_before = (int8_t)prv_gap_section(bounds)};
+  const GRect body = prv_body_rect(bounds);
+  const GFont font = prv_state_font(bounds);
+  const int row_height = prv_text_height("Battery heat", font, body.size.w);
+  const int row_gap = prv_gap_row(bounds);
+  const int section_gap = prv_gap_section(bounds);
+  const int divider_gap = bounds.size.w >= 190 ? 4 : 3;
+  const int line_height = 1;
+  const int heating_height = 3 * row_height + 2 * row_gap;
+  const int coordinate_height =
+      s_status.has_location
+          ? 2 * row_height + 2 * divider_gap + line_height
+          : prv_text_height("Location unknown", font, body.size.w);
+  const int total_height =
+      heating_height + section_gap + line_height + section_gap + coordinate_height;
+
+  int y = body.origin.y + (body.size.h - total_height) / 2;
+  if (y < body.origin.y) {
+    y = body.origin.y;
   }
-  s_lines[count++] = (DrawLine){.text = s_age_text, .font = prv_age_font(bounds),
-                                .color = prv_color_text(),
-                                .gap_before = (int8_t)prv_gap_section(bounds)};
-  s_lines[count++] = (DrawLine){.text = "Select: actions", .font = prv_hint_font(),
-                                .color = prv_color_text(),
-                                .gap_before = (int8_t)prv_gap_row(bounds)};
-  prv_draw_lines(ctx, bounds, s_lines, count);
+
+  prv_draw_detail_row(ctx, body, y, row_height, "Seat heat", s_seat_text, font,
+                      s_status.seat_heat == 1 ? prv_color_accent() : prv_color_text());
+  y += row_height + row_gap;
+  prv_draw_detail_row(ctx, body, y, row_height, "Wheel heat", s_wheel_text, font,
+                      s_status.wheel_heat == 1 ? prv_color_accent() : prv_color_text());
+  y += row_height + row_gap;
+  prv_draw_detail_row(ctx, body, y, row_height, "Battery heat", s_battery_heat_text, font,
+                      s_status.battery_heat == 1 ? prv_color_accent() : prv_color_text());
+  y += row_height + section_gap;
+
+  prv_draw_divider(ctx, body, y);
+  y += line_height + section_gap;
+
+  if (s_status.has_location) {
+    prv_draw_detail_row(ctx, body, y, row_height, "Lat", s_lat_text, font, prv_color_text());
+    y += row_height + divider_gap;
+    prv_draw_divider(ctx, body, y);
+    y += line_height + divider_gap;
+    prv_draw_detail_row(ctx, body, y, row_height, "Lon", s_lon_text, font, prv_color_text());
+  } else {
+    graphics_context_set_text_color(ctx, prv_color_text());
+    graphics_draw_text(ctx, "Location unknown", font, GRect(body.origin.x, y, body.size.w, row_height),
+                       GTextOverflowModeWordWrap, GTextAlignmentCenter, NULL);
+  }
 }
 
 static void prv_draw_loading(GContext *ctx, GRect bounds) {
@@ -613,10 +879,9 @@ static void prv_draw_result(GContext *ctx, GRect bounds) {
 }
 
 static void prv_draw_page_dots(GContext *ctx, GRect bounds) {
-  const bool round = PBL_IF_ROUND_ELSE(true, false);
-  const int radius = bounds.size.w >= 240 ? 3 : 2;
+  const int radius = prv_dot_radius(bounds);
   const int gap = radius * 6;
-  const int cy = round ? bounds.size.h - bounds.size.h / 9 : bounds.size.h - 10;
+  const int cy = prv_dots_y(bounds);
   const int cx = bounds.size.w / 2;
   for (int i = 0; i < 2; i++) {
     const int x = cx + (i == 0 ? -gap / 2 : gap / 2);
@@ -629,6 +894,25 @@ static void prv_draw_page_dots(GContext *ctx, GRect bounds) {
       graphics_draw_circle(ctx, GPoint(x, cy), radius);
     }
   }
+}
+
+static void prv_draw_footer(GContext *ctx, GRect bounds) {
+  const GRect content = prv_content_rect(bounds);
+  const GFont age_font = prv_age_font(bounds);
+  const GFont hint_font = prv_hint_font();
+  prv_format_age(s_age_text, sizeof(s_age_text));
+  const int age_y = prv_footer_age_y(bounds);
+  const int age_height = prv_text_height(s_age_text, age_font, content.size.w);
+  const int hint_height = prv_text_height("Select: actions", hint_font, content.size.w);
+  const int hint_y = age_y + age_height + prv_gap_row(bounds);
+
+  graphics_context_set_text_color(ctx, prv_color_text());
+  graphics_draw_text(ctx, s_age_text, age_font, GRect(content.origin.x, age_y, content.size.w, age_height),
+                     GTextOverflowModeWordWrap, GTextAlignmentCenter, NULL);
+  graphics_draw_text(ctx, "Select: actions", hint_font,
+                     GRect(content.origin.x, hint_y, content.size.w, hint_height),
+                     GTextOverflowModeWordWrap, GTextAlignmentCenter, NULL);
+  prv_draw_page_dots(ctx, bounds);
 }
 
 static void prv_error_strings(int kind, const char **title, const char **fallback) {
@@ -684,7 +968,7 @@ static void prv_layer_update_proc(Layer *layer, GContext *ctx) {
       } else {
         prv_draw_second(ctx, bounds);
       }
-      prv_draw_page_dots(ctx, bounds);
+      prv_draw_footer(ctx, bounds);
       return;
   }
 }
